@@ -327,6 +327,10 @@ def retention(conn: sqlite3.Connection, cfg: Config) -> None:
     conn.execute("DELETE FROM flags WHERE ts<?", (cutoff,))
 
 
+def checkpoint(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+
 SOURCES = (("ledger", ingest_ledger), ("hive", ingest_hive), ("logs", ingest_logs), ("turns", ingest_turns))
 
 
@@ -358,6 +362,7 @@ class Collector:
             if now() - self._last_retention > 3600:
                 retention(self.conn, self.cfg)
                 self.conn.commit()
+                checkpoint(self.conn)
                 self._last_retention = now()
         return counts
 
