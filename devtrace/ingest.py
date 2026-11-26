@@ -125,6 +125,54 @@ def _ledger_bucket_flags(conn, cfg: Config, client, route, hour: int) -> None:
     index.replace_flags(conn, "qb", ref, flags)
 
 
+# --- engine trace (ulei ADR-0087) ------------------------------------------------------------
+
+TRACE_VERSION = 1
+
+
+def ingest_trace(conn: sqlite3.Connection, cfg: Config) -> int:
+    """Tail `engine.trace_file`; the engine renames it to `<file>.1` at 64 MiB."""
+    path = cfg.sources.engine_trace
+    if not path or not os.path.exists(path):
+        return 0
+    rotated = path + ".1"
+    cutoff = now() - cfg.backfill_days * 86400
+    cur = jloads(index.get_cursor(conn, "trace"), None)
+    st = os.stat(path)
+    todo: list[tuple[str, int]] = []
+    if not cur:
+        if os.path.exists(rotated):
+            todo.append((rotated, 0))
+        todo.append((path, 0))
+    elif cur["ino"] == st.st_ino:
+        todo.append((path, cur["off"] if st.st_size >= cur["off"] else 0))
+    else:
+        try:
+            if os.stat(rotated).st_ino == cur["ino"]:
+                todo.append((rotated, cur["off"]))
+        except FileNotFoundError:
+            pass
+        todo.append((path, 0))
+    added = off = 0
+    for f, start in todo:
+        lines, off = _read_lines(f, start)
+        for raw in lines:
+            o = jloads(raw, None)
+            if not isinstance(o, dict) or o.get("v") != TRACE_VERSION or not isinstance(o.get("at"), (int, float)):
+                continue
+            kind = o.get("kind")
+            if o["at"] < cutoff and kind != "tools":
+                continue
+            conn.execute(
+                "INSERT INTO trace (at, kind, session, turn, request_id, hash, line) VALUES (?,?,?,?,?,?,?)",
+                (o["at"], kind, o.get("session"), o.get("turn"), o.get("request_id"),
+                 o.get("hash") if kind == "tools" else o.get("tools_hash"), raw.decode("utf-8", "replace")),
+            )
+            added += 1
+    index.set_cursor(conn, "trace", json.dumps({"ino": st.st_ino, "off": off}))
+    return added
+
+
 # --- hive ------------------------------------------------------------------------------------
 
 def _columns(h: sqlite3.Connection, table: str) -> set[str]:
@@ -306,10 +354,18 @@ def ingest_turns(conn: sqlite3.Connection, cfg: Config) -> int:
         late = conn.execute(
             "SELECT session, turn FROM turns WHERE start IS NULL AND steps>0 AND end>?", (now() - 3600,)
         ).fetchall()
-        todo = sorted(set(pairs) | {(r[0], r[1]) for r in late})
+        # turns whose trace lines arrived since the last pass
+        last_trace = int(index.get_cursor(conn, "trace_turns", "0"))
+        traced = conn.execute(
+            "SELECT DISTINCT session, turn FROM trace WHERE id>? AND kind!='tools' AND session IS NOT NULL", (last_trace,)
+        ).fetchall()
+        top_trace = conn.execute("SELECT max(id) FROM trace").fetchone()[0] or last_trace
+        known = {(r[0], r[1]) for r in conn.execute("SELECT session, turn FROM turns")} if traced else set()
+        todo = sorted(set(pairs) | {(r[0], r[1]) for r in late} | ({(r[0], r[1]) for r in traced} & known))
         for sid, turn in todo:
             summarize_turn(conn, j, cfg, sid, turn)
         index.set_cursor(conn, "journal_n", top)
+        index.set_cursor(conn, "trace_turns", top_trace)
         return len(todo)
     finally:
         j.close()
@@ -325,13 +381,15 @@ def retention(conn: sqlite3.Connection, cfg: Config) -> None:
     conn.execute("DELETE FROM hive_cards WHERE last_event<?", (cutoff,))
     conn.execute("DELETE FROM logs WHERE ts<?", (cutoff,))
     conn.execute("DELETE FROM flags WHERE ts<?", (cutoff,))
+    conn.execute("DELETE FROM trace WHERE at<? AND kind!='tools'", (cutoff,))
 
 
 def checkpoint(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
-SOURCES = (("ledger", ingest_ledger), ("hive", ingest_hive), ("logs", ingest_logs), ("turns", ingest_turns))
+SOURCES = (("ledger", ingest_ledger), ("trace", ingest_trace), ("hive", ingest_hive), ("logs", ingest_logs),
+           ("turns", ingest_turns))
 
 
 class Collector:

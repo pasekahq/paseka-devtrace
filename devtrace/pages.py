@@ -204,6 +204,29 @@ def _render_msg(m: Msg, note: str = "", full: bool = False) -> str:
     return f"<div class='msg role-{role}'>{head}{''.join(_render_block(b, full) for b in m.blocks)}</div>"
 
 
+def _garden_line(tr) -> str:
+    g = tr.garden if tr else None
+    if not g:
+        return "сад не вызывался"
+    took = fmt_dur((g.get("ms") or 0) / 1000)
+    if g.get("error"):
+        return f"сад не ответил за {took}: {g['error']}"
+    return f"сад: {g.get('pointers')} указателей за {took}"
+
+
+def _context_block(tr) -> str:
+    if tr is None or tr.context is None:
+        return ("<div class='note small'>Движок при отправке дописывает к этому сообщению контекст хода (напоминание, "
+                "указатели сада, контекст канала). Trace движка для этого хода нет: <span class=mono>engine.trace_file</span> "
+                "не задан или ход был до его включения.</div>")
+    text = tr.context.get("text") or ""
+    caller = (tr.turn or {}).get("caller_context_chars")
+    head = (f"<h2>Контекст хода: {fmt_int(len(text))} символов, картинок {tr.context.get('images', 0)}</h2>"
+            f"<p class='small mut'>Точно то, что движок дописал к сообщению при отправке (из trace). {esc(_garden_line(tr))}"
+            f"{f' · контекст канала {fmt_int(caller)} симв.' if caller else ''}</p>")
+    return head + (pre(text) if text.strip() else "<p class=mut>Движок ничего не дописал.</p>")
+
+
 def turn_page(ctx: Ctx, sid: int, turn: int) -> str:
     th = ctx.cfg.thresholds
     j = ro_connect(ctx.cfg.sources.engine_journal)
@@ -238,13 +261,37 @@ def turn_page(ctx: Ctx, sid: int, turn: int) -> str:
     if flags:
         body.append("<p>" + "".join(flag_badge(f["kind"], f["severity"], f.get("detail")) + esc(f["title"]) + "<br>" for f in flags) + "</p>")
     inp = t.input
+    tr = t.trace
     if inp:
         body.append("<h2>Сообщение, с которого начался ход</h2>" + pre(inp.text()))
-        body.append("<div class='note small'>Движок при отправке дописывает к этому сообщению контекст хода "
-                    "(напоминание, указатели сада); в журнал он не попадает, поэтому здесь его нет.</div>")
+        body.append(_context_block(tr))
     # waterfall
     rows = []
-    for s in t.steps:
+    traced = tr is not None and any(s.traced for s in t.steps)
+    if traced:
+        g = tr.garden
+        if g and tr.turn:
+            g_end = tr.turn["at"]
+            rows.append({"label": "сад: указатели", "start": g_end - (g.get("ms") or 0) / 1000, "end": g_end,
+                         "cls": "wait", "title": g.get("error") or f"{g.get('pointers')} указателей",
+                         "dur_label": fmt_dur((g.get("ms") or 0) / 1000)})
+        for c in tr.compactions:
+            rows.append({"label": f"компакция ({esc(c.get('trigger'))})", "start": c.get("start"), "end": c.get("end"),
+                         "cls": "wait", "title": f"{c.get('messages_before')} → {c.get('messages_after')} сообщений"})
+        for s in t.steps:
+            r = s.traced
+            if r:
+                model = (r.get("route") or {}).get("model") or s.route.get("model") or ""
+                rows.append({"label": f"шаг {s.index} · {esc(model)}", "start": r.get("start"), "end": r.get("end"),
+                             "cls": "model", "dur_label": fmt_dur((r.get("ms") or 0) / 1000),
+                             "title": f"ctx {fmt_tok(journal.usage_total(r.get('usage')))} · {r.get('stop') or r.get('error') or ''}"})
+            for tl in s.traced_tools:
+                err = " · ошибка" if tl.get("is_error") else ""
+                rows.append({"label": f"&nbsp;&nbsp;↳ {esc(tl.get('name'))}", "start": tl.get("start"), "end": tl.get("end"),
+                             "cls": "tool", "dur_label": fmt_dur((tl.get("ms") or 0) / 1000),
+                             "title": f"{fmt_int(tl.get('result_chars'))} симв. результата{err}"})
+        rows.sort(key=lambda r: r["start"] or 0)
+    for s in ([] if traced else t.steps):
         names = ", ".join(c.get("name", "?") for c in s.tool_calls())
         if not s.attempts:
             rows.append({"label": f"шаг {s.index}: нет строки в ledger qb", "start": None, "end": None})
@@ -261,32 +308,41 @@ def turn_page(ctx: Ctx, sid: int, turn: int) -> str:
             nxt = t.steps[t.steps.index(s) + 1]
             rows.append({"label": f"&nbsp;&nbsp;↳ {esc(names) or 'без тулз'}", "start": s.end, "end": nxt.start,
                          "cls": "tool" if names else "gap", "title": names})
-    if t.steps and t.steps[-1].end and t.end_at and t.end_at > t.steps[-1].end:
+    if not traced and t.steps and t.steps[-1].end and t.end_at and t.end_at > t.steps[-1].end:
         rows.append({"label": "&nbsp;&nbsp;↳ после последнего шага до записи хода", "start": t.steps[-1].end, "end": t.end_at, "cls": "gap"})
     if t.start and t.end:
         body.append("<h2>Водопад</h2>" + waterfall(rows, t.start, t.end))
-        body.append("<p class='mut small'>Время вызовов модели — из ledger qb (конец с точностью до секунды, длительность в мс). "
-                    "Отрезок после шага — тулзы этого шага плюс работа движка; несколько тулз одного шага не разделить "
-                    "без trace tap в движке. Что было до первого вызова (сборка промпта, указатели сада) — не видно.</p>")
+        if traced:
+            body.append("<p class='mut small'>Время — из trace движка, в миллисекундах: вызов сада, каждый запрос к модели "
+                        "(вместе с повторами при перегрузке) и каждая тулза отдельно, параллельные тоже.</p>")
+        else:
+            body.append("<p class='mut small'>Trace движка для этого хода нет, поэтому время вызовов модели взято из ledger qb "
+                        "(конец с точностью до секунды, длительность в мс). Отрезок после шага — это тулзы шага плюс работа движка; "
+                        "несколько тулз одного шага здесь не разделить. Что было до первого вызова, не видно.</p>")
     else:
         body.append("<div class=note>В ledger qb нет строк этого хода: водопад не построить.</div>")
     # steps table
-    body.append("<h2>Шаги</h2><table><tr><th class=num>Шаг</th><th>Модель / логин</th><th class=num>Модель</th>"
+    body.append("<h2>Шаги</h2><table><tr><th class=num>Шаг</th><th>Модель / логин</th><th class=num>Модель (qb)</th>"
+                "<th class=num>Запрос (движок)</th>"
                 "<th class=num>Вход всего</th><th class=num>кэш чтение</th><th class=num>кэш запись</th><th class=num>без кэша</th>"
                 "<th class=num>Вывод</th><th>Стоп</th><th>Тулзы → размер результата</th><th class=num>После шага</th><th>Промпт</th></tr>")
     gaps = {id(s): g for s, g in t.gaps()}
     for s in t.steps:
         a = s.attempts[-1] if s.attempts else {}
         tools = []
+        timed = {tl.get("id"): tl for tl in s.traced_tools}
         for c in s.tool_calls():
             res = s.result_for(c.get("id", ""))
             size = fmt_bytes(len(result_text(res).encode())) if res is not None else "—"
-            tools.append(f"{esc(c.get('name'))} → {size}")
+            tl = timed.get(c.get("id"))
+            took = f" · {fmt_dur((tl.get('ms') or 0) / 1000)}" if tl else ""
+            tools.append(f"{esc(c.get('name'))}{took} → {size}")
         u = s.usage
         body.append(
             f"<tr><td class=num>{s.index}</td><td class=small>{esc(s.route.get('model') or a.get('model') or '')}<br>"
             f"<span class=mut>{esc(s.route.get('login_label') or a.get('login') or '')}</span></td>"
             f"<td class=num>{fmt_dur(s.model_ms / 1000) if s.attempts else '—'}</td>"
+            f"<td class=num>{fmt_dur((s.traced.get('ms') or 0) / 1000) if s.traced else '—'}</td>"
             f"<td class=num>{_ctx_cell(s.ctx, th.ctx_tokens)}</td><td class=num>{fmt_tok(u.get('cache_read'))}</td>"
             f"<td class=num>{fmt_tok(u.get('cache_write'))}</td><td class=num>{fmt_tok(u.get('input'))}</td>"
             f"<td class=num>{fmt_tok(u.get('output'))}</td><td class=small>{esc(a.get('stop') or '')}</td>"
@@ -319,6 +375,7 @@ def prompt_page(ctx: Ctx, sid: int, turn: int, step: int) -> str:
     est_hist = p.est(sum(m.chars() for m in hist))
     est_cur = p.est(sum(m.chars() for m in cur))
     resid = p.residual
+    traced = p.context_text is not None or p.tools is not None
     nav = []
     if step > 0:
         nav.append(f"<a href='/turn/{sid}/{turn}/prompt/{step - 1}'>← шаг {step - 1}</a>")
@@ -327,9 +384,14 @@ def prompt_page(ctx: Ctx, sid: int, turn: int, step: int) -> str:
     body = [
         f"<h1>Что ушло в модель: ход {sid}/{turn}, шаг {step}</h1>",
         f"<p><a href='/turn/{sid}/{turn}'>к ходу</a> · {' · '.join(nav)}</p>",
-        "<div class='note small'>Промпт восстановлен из журнала движка: системный промпт сессии и живые сообщения на момент шага. "
-        "В журнале нет описаний тулз, контекста хода (напоминания, указатели сада) и содержимого thinking-блоков, они попадают "
-        "в «остаток». Токены блоков оценены по символам: "
+        "<div class='note small'>" + (
+            "Промпт собран из журнала движка (системный промпт и живые сообщения на момент шага) и trace движка "
+            "(контекст хода и описания тулз этого запроса). В «остатке» только thinking-блоки и служебное. "
+            if traced else
+            "Промпт восстановлен из журнала движка: системный промпт сессии и живые сообщения на момент шага. "
+            "Trace движка для этого шага нет, поэтому описания тулз, контекст хода (напоминания, указатели сада) "
+            "и thinking-блоки попадают в «остаток». ") +
+        "Токены блоков оценены по символам: "
         f"<b>{p.ratio:.2f} символа на токен</b>, оценка по {p.ratio_samples} приростам шагов этой сессии"
         f"{' (мало данных, взято значение по умолчанию)' if p.ratio_samples < 3 else ''}.</div>",
         "<div class=stats>",
@@ -337,12 +399,20 @@ def prompt_page(ctx: Ctx, sid: int, turn: int, step: int) -> str:
         stat("системный промпт ≈", fmt_tok(est_sys)),
         stat(f"история ≈ ({len(hist)} сообщ.)", fmt_tok(est_hist)),
         stat(f"этот ход ≈ ({len(cur)} сообщ.)", fmt_tok(est_cur)),
-        stat("остаток ≈ (тулзы, контекст хода, thinking, служебное)", fmt_tok(resid) if resid is not None else "—"),
-        "</div>",
     ]
+    if traced:
+        body += [stat("контекст хода ≈", fmt_tok(p.est_context)),
+                 stat(f"описания тулз ≈ ({len(p.tools or [])})", fmt_tok(p.est_tools)),
+                 stat("остаток ≈ (thinking, служебное)", fmt_tok(resid) if resid is not None else "—")]
+    else:
+        body.append(stat("остаток ≈ (тулзы, контекст хода, thinking, служебное)", fmt_tok(resid) if resid is not None else "—"))
+    body.append("</div>")
     if real:
         parts = [("системный", est_sys, "var(--wait)"), ("история", est_hist, "var(--model)"),
-                 ("этот ход", est_cur, "var(--ok)"), ("остаток", max(0, resid or 0), "var(--gap)")]
+                 ("этот ход", est_cur, "var(--ok)")]
+        if traced:
+            parts += [("контекст хода", p.est_context, "var(--warn)"), ("тулзы", p.est_tools, "var(--tool)")]
+        parts.append(("остаток", max(0, resid or 0), "var(--gap)"))
         total = sum(x[1] for x in parts) or 1
         body.append("<div style='display:flex;height:16px;border-radius:4px;overflow:hidden;margin:4px 0 2px'>" + "".join(
             f"<div title='{n}: ≈{fmt_tok(v)}' style='width:{v / total * 100:.2f}%;background:{c}'></div>" for n, v, c in parts) + "</div>")
@@ -352,6 +422,22 @@ def prompt_page(ctx: Ctx, sid: int, turn: int, step: int) -> str:
         u = p.step.usage
         body.append(f"<p class=small>usage шага: кэш чтение {fmt_tok(u.get('cache_read'))}, кэш запись {fmt_tok(u.get('cache_write'))}, "
                     f"без кэша {fmt_tok(u.get('input'))}, вывод {fmt_tok(u.get('output'))}</p>")
+    if p.context_text is not None:
+        body.append(f"<h2>Контекст хода: {fmt_int(len(p.context_text))} символов, ≈{fmt_tok(p.est_context)} токенов</h2>"
+                    "<p class='mut small'>Дописан к сообщению владельца в каждом запросе этого хода; в журнал не попадает.</p>"
+                    + (f"<details><summary>показать</summary>{pre(p.context_text)}</details>" if p.context_text.strip()
+                       else "<p class=mut>Пусто.</p>"))
+    if p.tools:
+        sized = sorted(((len(jdump(t, None)), t) for t in p.tools), key=lambda x: -x[0])
+        body.append(f"<h2>Описания тулз: {len(p.tools)}, {fmt_int(p.tools_chars)} символов, ≈{fmt_tok(p.est_tools)} токенов</h2>"
+                    "<p class='mut small'>Нажмите на строку, чтобы раскрыть описание и схему аргументов.</p>"
+                    "<table><tr><th>Тулза</th><th class=num>символов</th><th class=num>≈ токенов</th></tr>")
+        for size, t in sized:
+            desc = (t.get("description") or "").split("\n", 1)[0][:140]
+            body.append(f"<tr><td class=small><details class=heavy><summary><b>{esc(t.get('name'))}</b> "
+                        f"<span class=mut>{esc(desc)}</span></summary>{pre(jdump(t))}</details></td>"
+                        f"<td class=num>{fmt_int(size)}</td><td class=num>{fmt_tok(p.est(size))}</td></tr>")
+        body.append("</table>")
     added = p.added()
     body.append(f"<h2>Добавилось с предыдущего шага: {len(added)} сообщ., ≈{fmt_tok(p.est(sum(m.chars() for m in added)))} токенов</h2>")
     body.extend(_render_msg(m) for m in added)

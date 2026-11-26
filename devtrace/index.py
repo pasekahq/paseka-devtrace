@@ -7,7 +7,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS cursors (name TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -43,6 +43,11 @@ CREATE INDEX IF NOT EXISTS hive_cards_last ON hive_cards (last_event);
 CREATE TABLE IF NOT EXISTS logs (
   id INTEGER PRIMARY KEY, ts REAL NOT NULL, unit TEXT, prio INTEGER, message TEXT);
 CREATE INDEX IF NOT EXISTS logs_ts ON logs (ts);
+CREATE TABLE IF NOT EXISTS trace (
+  id INTEGER PRIMARY KEY, at REAL NOT NULL, kind TEXT NOT NULL, session INTEGER, turn INTEGER,
+  request_id TEXT, hash TEXT, line TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS trace_turn ON trace (session, turn, id);
+CREATE INDEX IF NOT EXISTS trace_hash ON trace (hash) WHERE kind='tools';
 CREATE TABLE IF NOT EXISTS flags (
   id INTEGER PRIMARY KEY, ts REAL NOT NULL, kind TEXT NOT NULL, severity INTEGER NOT NULL,
   ref_kind TEXT NOT NULL, ref TEXT NOT NULL, title TEXT NOT NULL, detail TEXT,

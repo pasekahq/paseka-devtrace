@@ -51,7 +51,7 @@ class IngestTest(Base):
     def test_second_poll_adds_nothing(self):
         self.col.poll()
         counts = self.col.poll()
-        self.assertEqual(counts, {"ledger": 0, "hive": 0, "logs": 0, "turns": 0})
+        self.assertEqual(counts, {"ledger": 0, "trace": 0, "hive": 0, "logs": 0, "turns": 0})
 
     def test_turn_summary_and_flags(self):
         self.col.poll()
@@ -64,6 +64,30 @@ class IngestTest(Base):
         self.assertTrue({"ctx_big", "tool_repeat", "tool_result_big", "tool_slow", "cache_rewrite", "qb_retry"} <= kinds, kinds)
         kinds1 = {k for k, rk, ref, _ in self.flags("turn") if ref == "1/1"}
         self.assertIn("log_warn", kinds1)  # garden timeout inside turn 1's window
+
+    def test_engine_trace_feeds_turns_and_flags(self):
+        counts = self.col.poll()
+        self.assertEqual(counts["trace"], len(fixtures.trace_lines()))
+        titles = {(ref, k): t for k, _, ref, t in self.flags("turn")}
+        self.assertIn("garden timed out", titles[("1/1", "garden_miss")])
+        slow = [t for (ref, k), t in titles.items() if ref == "1/2" and k == "tool_slow"]
+        self.assertEqual(len(slow), 1)
+        self.assertTrue(slow[0].startswith("read_file: 44"), slow)  # exact tool time, not the step gap
+
+    def test_trace_rotation_reads_each_line_once(self):
+        self.col.poll()
+        path = self.paths["trace"]
+        extra = {"v": 1, "at": util.now(), "kind": "tool", "session": 1, "turn": 2, "request_id": "x", "id": "late", "name": "t", "ms": 1}
+        with open(path, "a") as f:
+            f.write(json.dumps(extra) + "\n")
+        os.rename(path, path + ".1")
+        with open(path, "w") as f:
+            f.write(json.dumps({**extra, "id": "after"}) + "\n")
+            f.write('{"v": 2, "at": 1, "kind": "future"}\n')  # another format version is skipped
+        self.col.poll()
+        ids = [json.loads(r[0]).get("id") for r in self.col.conn.execute("SELECT line FROM trace WHERE kind='tool'")]
+        self.assertEqual((ids.count("late"), ids.count("after")), (1, 1))
+        self.assertEqual(self.col.conn.execute("SELECT count(*) FROM trace WHERE kind='future'").fetchone()[0], 0)
 
     def test_qb_bucket_and_card_flags(self):
         self.col.poll()
@@ -190,7 +214,9 @@ class WebTest(Base):
             "/": "Последние 24 часа",
             "/secretary": "agent:main",
             "/secretary?session=1&flagged=1": "1/2",
-            "/turn/1/2": "Водопад",
+            "/turn/1/2": "Время — из trace движка",
+            "/turn/1/1": "сад не ответил",
+            "/turn/1/2/prompt/1": "Описания тулз: 3",
             "/turn/1/3": "компакция",
             "/turn/1/2/prompt/2": "Добавилось с предыдущего шага",
             "/turn/1/3/prompt/0": "компакция",
@@ -212,6 +238,14 @@ class WebTest(Base):
             self.assertEqual(code, 200, f"{path}: {body[:2000]}")
             self.assertIn(needle, body, path)
         self.assertIn('href="/card/h_1234abcd"', self.get("/turn/1/2")[1])  # card ids become links
+        turn2 = self.get("/turn/1/2")[1]
+        self.assertIn("продление в декабре", turn2)  # the exact turn context the journal never keeps
+        self.assertIn("read_file · 44", turn2)  # per-tool time in the steps table
+        self.assertIn("Trace движка для этого хода нет", self.get("/turn/1/3")[1])
+        p1 = self.get("/turn/1/2/prompt/1")[1]
+        self.assertIn("контекст хода ≈", p1)
+        self.assertIn("остаток ≈ (thinking, служебное)", p1)
+        self.assertIn("Long description.", p1)
         prompt = self.get("/turn/1/2/prompt/2")[1]
         heavy = prompt.split("Самые тяжёлые сообщения", 1)[1].split("</table>", 1)[0]
         self.assertIn("<details class=heavy><summary>результат", heavy)  # a row opens to the whole message

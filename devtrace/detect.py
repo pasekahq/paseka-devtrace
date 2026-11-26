@@ -21,6 +21,7 @@ KINDS = {
     "qb_retry": "повтор/фолбэк в qb",
     "qb_fail": "ошибка вызова модели",
     "log_warn": "предупреждение в логе",
+    "garden_miss": "сад не ответил",
     "run_long": "долгий запуск",
     "run_failed": "запуск упал",
     "card_loop": "карточка ходит по кругу",
@@ -67,11 +68,24 @@ def turn_flags(t: Turn, th: Thresholds, log_lines: list[sqlite3.Row] | None = No
             name = key.split(" ", 1)[0]
             flags.append({"ts": ts, "kind": "tool_repeat", "severity": 1,
                           "title": f"{name} с теми же аргументами {n} раза", "detail": key[:300]})
+    for s in t.steps:  # exact tool times from the engine trace
+        for tool in s.traced_tools:
+            ms = tool.get("ms") or 0
+            if ms >= th.tool_gap_seconds * 1000:
+                flags.append({"ts": ts, "kind": "tool_slow", "severity": 1,
+                              "title": f"{tool.get('name')}: {fmt_dur(ms / 1000)} (шаг {s.index})"})
     for s, gap in t.gaps():
+        if s.traced_tools:
+            continue  # timed exactly above
         if gap >= th.tool_gap_seconds:
             names = ", ".join(c.get("name", "?") for c in s.tool_calls()) or "без тулз"
             flags.append({"ts": ts, "kind": "tool_slow", "severity": 1,
                           "title": f"после шага {s.index}: {fmt_dur(gap)} ({names})"})
+    garden = t.trace.garden if t.trace else None
+    if garden and garden.get("error"):
+        flags.append({"ts": ts, "kind": "garden_miss", "severity": 1,
+                      "title": f"сад не ответил за {fmt_dur((garden.get('ms') or 0) / 1000)}: {garden.get('error')}"[:200],
+                      "detail": "ход ушёл без указателей сада"})
     for line in log_lines or []:
         msg = line["message"] or ""
         if any(w in msg.lower() for w in WARN_WORDS):

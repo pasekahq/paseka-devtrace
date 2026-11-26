@@ -149,6 +149,56 @@ def changed_turns(conn: sqlite3.Connection, after_n: int) -> tuple[list[tuple[in
     return [(r[0], r[1]) for r in rows], top
 
 
+# --- engine trace (ulei ADR-0087) -------------------------------------------------------------
+
+
+@dataclass
+class TraceInfo:
+    """What the engine's debug trace says about one turn; the last run of the turn wins."""
+    turn: dict | None = None          # the `turn` line: garden call, sender, channel, ...
+    context: dict | None = None       # the `context` line: exact appended text
+    requests: dict[str, dict] = field(default_factory=dict)       # by request_id
+    tools: dict[str, list[dict]] = field(default_factory=dict)    # by request_id of the step
+    compactions: list[dict] = field(default_factory=list)
+    end: dict | None = None
+
+    @property
+    def garden(self) -> dict | None:
+        return (self.turn or {}).get("garden")
+
+
+def load_trace(iconn: sqlite3.Connection, sid: int, turn: int) -> TraceInfo | None:
+    rows = iconn.execute("SELECT kind, line FROM trace WHERE session=? AND turn=? AND kind!='tools' ORDER BY id",
+                         (sid, turn)).fetchall()
+    if not rows:
+        return None
+    info = TraceInfo()
+    for kind, line in rows:
+        o = jloads(line, {}) or {}
+        if kind == "turn":
+            info = TraceInfo(turn=o)  # a later run of the same turn starts over
+        elif kind == "context":
+            info.context = o
+        elif kind == "request":
+            info.requests[o.get("request_id", "")] = o
+        elif kind == "tool":
+            info.tools.setdefault(o.get("request_id", ""), []).append(o)
+        elif kind == "compaction":
+            info.compactions.append(o)
+        elif kind == "turn_end":
+            info.end = o
+    return info
+
+
+def trace_tools(iconn: sqlite3.Connection, tools_hash: str | None) -> list[dict] | None:
+    """The tool definitions a request sent, by the hash of its `request` line."""
+    if not tools_hash:
+        return None
+    row = iconn.execute("SELECT line FROM trace WHERE kind='tools' AND hash=? ORDER BY id DESC LIMIT 1",
+                        (tools_hash,)).fetchone()
+    return (jloads(row[0], {}) or {}).get("tools") if row else None
+
+
 # --- turn trace ----------------------------------------------------------------------------
 
 
@@ -161,6 +211,8 @@ class Step:
     assistant: Msg | None
     results: Msg | None  # the user message with this step's tool results
     attempts: list[dict] = field(default_factory=list)  # qb ledger lines
+    traced: dict | None = None                           # the engine trace's `request` line
+    traced_tools: list[dict] = field(default_factory=list)  # its `tool` lines
 
     @property
     def ctx(self) -> int | None:
@@ -204,15 +256,23 @@ class Turn:
     messages: list[Msg]
     steps: list[Step]
     end_at: int | None
+    trace: TraceInfo | None = None
 
     @property
     def start(self) -> float | None:
         starts = [s.start for s in self.steps if s.start is not None]
+        if self.trace and self.trace.turn:
+            g = self.trace.garden or {}
+            starts.append(self.trace.turn["at"] - (g.get("ms") or 0) / 1000)
+        starts += [s.traced["start"] for s in self.steps if s.traced]
         return min(starts) if starts else None
 
     @property
     def end(self) -> float | None:
         ends = [s.end for s in self.steps if s.end is not None]
+        ends += [s.traced["end"] for s in self.steps if s.traced]
+        if self.trace and self.trace.end:
+            ends.append(self.trace.end["at"])
         candidates = ends + ([self.end_at] if self.end_at else [])
         return max(candidates) if candidates else None
 
@@ -275,8 +335,13 @@ def build_turn(jconn: sqlite3.Connection, iconn: sqlite3.Connection, sid: int, t
             Step(index=x["step"], request_id=x["request_id"], usage=x["usage"], route=x["route"],
                  assistant=a, results=r, attempts=lines.get(x["request_id"], []))
         )
+    tr = load_trace(iconn, sid, turn)
+    if tr:
+        for st in out_steps:
+            st.traced = tr.requests.get(st.request_id)
+            st.traced_tools = tr.tools.get(st.request_id, [])
     end_at = max((m.at for m in msgs if m.at), default=None)
-    return Turn(session=sid, key=s[0], turn=turn, messages=msgs, steps=out_steps, end_at=end_at)
+    return Turn(session=sid, key=s[0], turn=turn, messages=msgs, steps=out_steps, end_at=end_at, trace=tr)
 
 
 # --- prompt reconstruction -----------------------------------------------------------------
@@ -290,6 +355,8 @@ class Prompt:
     ratio: float  # characters per token used for the estimates
     ratio_samples: int
     previous_live: list[Msg]  # live set of the step before, for the diff
+    context_text: str | None = None    # exact turn context from the engine trace
+    tools: list[dict] | None = None    # tool definitions the step sent, from the engine trace
 
     def est(self, chars: int) -> int:
         return int(round(chars / self.ratio)) if self.ratio else 0
@@ -307,10 +374,22 @@ class Prompt:
         return self.step.ctx if self.step else None
 
     @property
+    def est_context(self) -> int:
+        return self.est(len(self.context_text or ""))
+
+    @property
+    def tools_chars(self) -> int:
+        return len(json.dumps(self.tools, ensure_ascii=False)) if self.tools else 0
+
+    @property
+    def est_tools(self) -> int:
+        return self.est(self.tools_chars)
+
+    @property
     def residual(self) -> int | None:
         if self.real_total is None:
             return None
-        return self.real_total - self.est_system - self.est_messages
+        return self.real_total - self.est_system - self.est_messages - self.est_context - self.est_tools
 
     def added(self) -> list[Msg]:
         before = {m.n for m in self.previous_live}
@@ -387,7 +466,13 @@ def prompt_at(jconn: sqlite3.Connection, iconn: sqlite3.Connection, sid: int, tu
     else:  # the last step of the session's previous turn that had steps
         earlier = [x for x in all_steps if x["turn"] < turn]
         previous = live_before(msgs, earlier[-1]["turn"], earlier[-1]["step"]) if earlier else []
+    context_text = tools = None
+    if t and t.trace:
+        if t.trace.context is not None:
+            context_text = t.trace.context.get("text") or ""
+        if st and st.traced:
+            tools = trace_tools(iconn, st.traced.get("tools_hash"))
     return Prompt(
         system=s["system_prompt"], live=live_before(msgs, turn, step), step=st, ratio=ratio,
-        ratio_samples=samples, previous_live=previous,
+        ratio_samples=samples, previous_live=previous, context_text=context_text, tools=tools,
     )

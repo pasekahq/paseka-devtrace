@@ -87,12 +87,14 @@ def build(root: str) -> dict:
         "hive": os.path.join(root, "hive.db"),
         "journalctl": os.path.join(root, "fake-journalctl"),
         "index": os.path.join(root, "state", "index.sqlite3"),
+        "trace": os.path.join(root, "trace.ndjson"),
     }
     os.makedirs(os.path.dirname(paths["ledger"]), exist_ok=True)
     _journal(paths["journal"])
     _ledger(paths["ledger"])
     _hive(paths["hive"], root)
     _journalctl(paths["journalctl"])
+    _trace(paths["trace"])
     cfg = os.path.join(root, "devtrace.toml")
     with open(cfg, "w") as f:
         f.write(textwrap.dedent(f"""
@@ -101,6 +103,7 @@ def build(root: str) -> dict:
             poll_seconds = 1
             [sources]
             engine_journal = "{paths['journal']}"
+            engine_trace = "{paths['trace']}"
             qb_usage = "{paths['ledger']}"
             hive_db = "{paths['hive']}"
             log_units = ["ulei-engine"]
@@ -315,3 +318,56 @@ def _journalctl(path):
         f.write('case "$*" in *after-cursor*) exit 0;; esac\n')
         f.write(f"cat <<'EOF'\n{json.dumps(line)}\n{json.dumps(line2)}\nEOF\n")
     os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
+
+
+TOOLS = [
+    {"name": "terminal", "description": "Run a shell command.", "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}}},
+    {"name": "read_file", "description": "Read a file. " + "Long description. " * 200, "input_schema": {"type": "object"}},
+    {"name": "search_files", "description": "Search files.", "input_schema": {"type": "object"}},
+]
+TOOLS_HASH = "0123456789abcdef"
+POINTERS = "\n\n<memory-context>Pointers\n- договор аренды лежит в /docs\n- продление в декабре</memory-context>"
+REMINDER = "\n\nНапоминание: отвечай коротко."
+
+
+def trace_lines() -> list[dict]:
+    """The engine's debug trace (ulei ADR-0087) of turns 1 and 2, on the ledger's clock."""
+    out = []
+
+    def line(kind, turn, at, **fields):
+        out.append({"v": 1, "at": round(at, 3), "kind": kind, "session": 1, "turn": turn, **fields})
+
+    clock = T0
+    for turn in (1, 2):
+        inp, steps = TURNS[turn]
+        garden = ({"ms": 150.0, "pointers": 0, "error": "garden timed out"} if turn == 1
+                  else {"ms": 40.0, "pointers": 2, "error": None})
+        line("turn", turn, clock, key="agent:main:telegram:dm:1", route="opus", sender="Owner", channel="tg",
+             caller_context_chars=0, input_chars=len(inp["content"][0]["text"]), images=0, garden=garden)
+        text = REMINDER if turn == 1 else POINTERS + REMINDER
+        line("context", turn, clock, origin="TopLevelOwner", text=text, chars=len(text), images=0)
+        if turn == 1:
+            line("tools", turn, clock, hash=TOOLS_HASH, count=len(TOOLS), bytes=len(json.dumps(TOOLS)), tools=TOOLS)
+        for k, (a, r) in enumerate(steps):
+            u, model_s, gap = USAGE[(turn, k)]
+            start, end = clock, clock + model_s
+            uses = [b for b in a["content"] if b["type"] == "tool_use"]
+            line("request", turn, end, request_id=rid(turn, k), start=round(start, 3), end=round(end, 3),
+                 ms=model_s * 1000, messages=3 + 2 * k, tools_hash=TOOLS_HASH, usage=u,
+                 route={"vendor": "claude-max", "model": "claude-opus-5-5", "login_label": "claude-max-b", "lease": "l"},
+                 stop="tool_use" if uses else "end", error=None)
+            for b in uses:
+                t_end = end + max(gap - 0.1, 0.05)
+                result = next(x for x in r["content"] if x["id"] == b["id"])
+                line("tool", turn, t_end, request_id=rid(turn, k), id=b["id"], name=b["name"], start=round(end, 3),
+                     end=round(t_end, 3), ms=round((t_end - end) * 1000), result_chars=len(result["content"]), is_error=False)
+            clock += model_s + gap
+        line("turn_end", turn, clock, steps=len(steps), ended="Stopped(End)")
+        clock += 60
+    return out
+
+
+def _trace(path):
+    with open(path, "w") as f:
+        for o in trace_lines():
+            f.write(json.dumps(o, ensure_ascii=False) + "\n")

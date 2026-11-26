@@ -17,6 +17,7 @@ Python 3.12, standard library only.
 | `hive.db` | cards, events, runs, gates, links | `events.id`, `runs.id`; open runs are re-read until they end |
 | `head.log` of a hive run (Claude Code stream-json) | a head's model calls and tool calls with timestamps | read when the run is opened |
 | journald of the `ulei-*` units | warnings such as garden timeouts | journal cursor |
+| engine debug trace (`engine.trace_file`, ulei ADR-0087) | the exact turn context, the garden call, each request and tool call in ms, the tool definitions a request sent | inode + offset, rotation to `<file>.1` |
 
 The engine and qb are joined by request id (`s<session>-t<turn>-<step>-<tag>`), the hive and its
 heads by card and run id. Product databases are opened read-only (`mode=ro`) and read in short
@@ -42,8 +43,10 @@ stay in the sources and are read when a page is opened.
 
 ## Limits of the rebuilt prompt
 
-The journal holds neither the tool definitions nor the turn context the engine appends to the
-owner's message when it sends it (reminders, garden pointers), nor readable thinking. The prompt
+Without the engine's debug trace, the journal holds neither the tool definitions nor the turn
+context the engine appends to the owner's message when it sends it (reminders, garden pointers),
+nor readable thinking. With `engine.trace_file` set in ulei, the pages show the exact turn
+context and the tool definitions, and only thinking stays in the estimate. The prompt
 page estimates block sizes in tokens from characters, with a characters-per-token ratio fitted on
 the step-to-step growth of the real input in the same session, and shows the rest as "остаток".
 Ledger end times are whole seconds; several tools of one step cannot be told apart. A trace tap in
