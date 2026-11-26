@@ -116,6 +116,14 @@ def make_handler(cfg: Config, collector, public: bool = False, auth: Auth | None
                 return "unknown"
             return str(ipaddress.ip_network(f"{addr}/64", strict=False)) if addr.version == 6 else str(addr)
 
+        def _host(self) -> str:
+            # Funnel to a unix socket sends Host: localhost and the browser's host in
+            # X-Forwarded-Host. Only tailscaled (root) and our user can reach the socket.
+            fwd = self.headers.get_all("X-Forwarded-Host") or []
+            if len(fwd) == 1:
+                return fwd[0].strip()
+            return self.headers.get("Host", "")
+
         def _cross_site_blocked(self) -> bool:
             if self.headers.get("Sec-Fetch-Site") != "cross-site":
                 return False
@@ -151,7 +159,7 @@ def make_handler(cfg: Config, collector, public: bool = False, auth: Auth | None
             if not public or url.path != "/auth/login":
                 return self._send(405, "method not allowed\n", "text/plain")
             try:
-                if self.headers.get("Host") != pub.host:
+                if self._host() != pub.host:
                     return self._fail(403, "host")
                 if self._cross_site_blocked():
                     return self._fail(403, "origin")
@@ -189,7 +197,7 @@ def make_handler(cfg: Config, collector, public: bool = False, auth: Auth | None
             if url.path == "/healthz":
                 return self._send(200, "ok\n", "text/plain")
             if public:
-                if self.headers.get("Host") != pub.host or self._cross_site_blocked():
+                if self._host() != pub.host or self._cross_site_blocked():
                     return self._send(403, "forbidden\n", "text/plain")
                 query = dict(parse_qsl(url.query))
                 try:

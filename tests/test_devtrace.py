@@ -336,6 +336,12 @@ class PublicTest(Base):
         self.assertEqual(st, 403)
         self.assertEqual(self.login(code)[0], 303)  # the code survived the refused attempts
 
+    def test_funnel_to_a_socket_sends_the_host_as_x_forwarded_host(self):
+        h = {"Host": "localhost", "X-Forwarded-Host": HOST, "Tailscale-Funnel-Request": "?1"}
+        self.assertEqual(self.req("/", headers=h)[0], 200)
+        self.assertEqual(self.req("/", headers={"Host": "localhost", "X-Forwarded-Host": "evil.example"})[0], 403)
+        self.assertEqual(self.req("/", headers={"Host": "localhost"})[0], 403)
+
     def test_rate_limit_per_ip(self):
         self.auth.issue()
         for _ in range(5):
