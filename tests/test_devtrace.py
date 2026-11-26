@@ -336,6 +336,13 @@ class PublicTest(Base):
         self.assertEqual(st, 403)
         self.assertEqual(self.login(code)[0], 303)  # the code survived the refused attempts
 
+    def test_login_form_lets_the_browser_send_its_origin(self):
+        _, _, h = self.req("/?code=ABCDE-FGHJK")
+        self.assertEqual(dict(h)["Referrer-Policy"], "same-origin")
+        code = self.auth.issue()
+        self.assertEqual(self.login(code, origin="null")[0], 403)  # what no-referrer made browsers send
+        self.assertEqual(self.login(code)[0], 303)
+
     def test_funnel_to_a_socket_sends_the_host_as_x_forwarded_host(self):
         h = {"Host": "localhost", "X-Forwarded-Host": HOST, "Tailscale-Funnel-Request": "?1"}
         self.assertEqual(self.req("/", headers=h)[0], 200)

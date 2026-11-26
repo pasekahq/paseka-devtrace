@@ -72,7 +72,8 @@ def make_handler(cfg: Config, collector, public: bool = False, auth: Auth | None
 
         # --- output ---------------------------------------------------------------------
 
-        def _send(self, code: int, body, ctype: str = "text/html; charset=utf-8", headers: list | None = None):
+        def _send(self, code: int, body, ctype: str = "text/html; charset=utf-8", headers: list | None = None,
+                  referrer: str = "no-referrer"):
             data = body if isinstance(body, bytes) else body.encode()
             if public and ctype.startswith("text/html"):
                 data = LINK_RX.sub(lambda m: m.group(1) + m.group(2) + prefix + b"/", data)
@@ -83,7 +84,7 @@ def make_handler(cfg: Config, collector, public: bool = False, auth: Auth | None
             self.send_header("Content-Security-Policy", CSP)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Referrer-Policy", referrer)
             self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
             for k, v in headers or []:
                 self.send_header(k, v)
@@ -142,7 +143,9 @@ def make_handler(cfg: Config, collector, public: bool = False, auth: Auth | None
             extra = [self._cookie(csrf, CSRF_COOKIE, AUTH_WINDOW)]
             if status == 429:
                 extra.append(("Retry-After", str(AUTH_WINDOW)))
-            return self._send(status, html, headers=extra)
+            # With no-referrer a browser sends `Origin: null` on the form POST and the origin check
+            # fails; the form page loads nothing from other origins, so same-origin leaks nothing.
+            return self._send(status, html, headers=extra, referrer="same-origin")
 
         def _fail(self, status: int, reason: str):
             """A refused login POST is audited and counted like a wrong code."""
