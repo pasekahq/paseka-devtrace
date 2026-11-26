@@ -1,4 +1,4 @@
-"""CLI: `python -m devtrace serve|ingest|check --config FILE`."""
+"""CLI: `python -m devtrace serve|ingest|check|smoke --config FILE`, `python -m devtrace otp issue|revoke-all|notify|audit`."""
 
 from __future__ import annotations
 
@@ -8,12 +8,15 @@ import signal
 import sys
 import threading
 
+from . import auth as authmod
 from . import config, index, ingest, util, web
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="devtrace")
-    ap.add_argument("command", choices=["serve", "ingest", "check", "smoke"])
+    ap.add_argument("command", choices=["serve", "ingest", "check", "smoke", "otp"])
+    ap.add_argument("action", nargs="?", choices=["issue", "revoke-all", "notify", "audit"], help="otp: what to do")
+    ap.add_argument("--if-idle", action="store_true", help="otp issue: refuse to replace a valid unused code")
     ap.add_argument("--config", default=os.environ.get("DEVTRACE_CONFIG", "devtrace.toml"))
     ap.add_argument("--no-ingest", action="store_true", help="serve only, do not run the collectors")
     ap.add_argument("--base", default="", help="smoke: base URL of a running devtrace (default: from listen)")
@@ -21,6 +24,9 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     cfg = config.load(a.config)
     util.set_tz(cfg.tz)
+
+    if a.command == "otp":
+        return otp(cfg, a.action, a.if_idle)
 
     if a.command == "smoke":
         return smoke(cfg, a.base or cfg.base_url, a.limit)
@@ -46,17 +52,57 @@ def main(argv=None) -> int:
     stop = threading.Event()
     if not a.no_ingest:
         threading.Thread(target=collector.run, args=(stop,), name="collector", daemon=True).start()
-    srv = web.serve(cfg, collector)
+    servers = [web.serve(cfg, collector)]
+    print(f"devtrace on {cfg.base_url} (tailnet)", flush=True)
+    if cfg.public.listen:
+        auth = authmod.Auth(cfg.public.auth_dir, int(cfg.public.session_days * 86400))
+        servers.append(web.serve_public(cfg, collector, auth))
+        print(f"devtrace on {cfg.public.listen} (public, one-time codes, {cfg.public.origin}{cfg.public.prefix}/)", flush=True)
+    for srv in servers[1:]:
+        threading.Thread(target=srv.serve_forever, name="public", daemon=True).start()
 
     def _stop(*_):
         stop.set()
-        threading.Thread(target=srv.shutdown, daemon=True).start()
+        for srv in servers:
+            threading.Thread(target=srv.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
-    print(f"devtrace on {cfg.base_url}", flush=True)
-    srv.serve_forever()
+    servers[0].serve_forever()
     return 0
+
+
+def otp(cfg, action: str | None, if_idle: bool) -> int:
+    p = cfg.public
+    if not p.listen:
+        print("no [public] listener in the config", file=sys.stderr)
+        return 2
+    auth = authmod.Auth(p.auth_dir, int(p.session_days * 86400))
+    if action == "issue":
+        code = auth.issue(replace_existing=not if_idle)
+        if code is None:
+            print("an unused code is still valid; not replacing it", file=sys.stderr)
+            return 2
+        print(code)  # operator output; never log it
+        print(f"{p.origin}{p.prefix}/?code={code}")
+        return 0
+    if action == "revoke-all":
+        auth.revoke_all()
+        print("all sessions and the outstanding code revoked")
+        return 0
+    if action == "notify":
+        if not (p.inbox_lib and p.owner_inbox):
+            return 0
+        n = authmod.notify(auth, p.inbox_lib, p.owner_inbox, p.origin + p.prefix)
+        if n:
+            print(f"notified {n} login(s)")
+        return 0
+    if action == "audit":
+        for at, kind, ip, reason in auth.recent():
+            print(f"{util.fmt_ts(at)}  {kind:8} {ip:24} {reason}")
+        return 0
+    print("otp needs an action: issue, revoke-all, notify, audit", file=sys.stderr)
+    return 2
 
 
 def smoke(cfg, base: str, limit: int) -> int:

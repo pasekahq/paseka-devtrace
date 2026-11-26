@@ -82,7 +82,30 @@ systemctl --user daemon-reload && systemctl --user enable --now devtrace.service
 sudo tailscale serve --bg --https=8799 unix:/run/user/1001/devtrace/devtrace.sock
 ```
 
-Open `https://<host>.<tailnet>.ts.net:8799/`. The unit runs in `background.slice` with idle I/O
+Open `https://<host>.<tailnet>.ts.net:8799/`.
+
+### Public access with one-time codes (no Tailscale on the device)
+
+The same scheme as Pulse: a second listener (`[public]`) behind Tailscale Funnel, where every
+request needs a session made from a one-time code. Codes are issued only on the host:
+
+```sh
+python3 -m devtrace otp issue --config ~/.config/devtrace/devtrace.toml   # code + one-tap link, 10 min, single use
+python3 -m devtrace otp audit --config …                                  # issued / login / failed (reason) / blocked
+python3 -m devtrace otp revoke-all --config …                             # end every session and the pending code
+```
+
+A code is 50 random bits, one at a time, stored as a digest; failures are limited to 5 per IP
+and 30 overall per 10 minutes; the login form checks Origin, Host and a double-submit CSRF
+cookie; the session cookie (14 days) is `Secure; HttpOnly; SameSite=Strict` with `Path=<prefix>/`,
+so other apps on the same Funnel host never receive it. `devtrace-otp-notify.timer` reports every
+login to the owner's inbox.
+
+```sh
+install -m 0644 ~/.local/share/devtrace/deploy/devtrace-otp-notify.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now devtrace-otp-notify.timer
+sudo tailscale funnel --bg --https=10000 --set-path=/devtrace unix:/run/user/1001/devtrace/public.sock
+``` The unit runs in `background.slice` with idle I/O
 priority and a 320 MB memory cap.
 
 Access: the server listens on a unix socket with mode 0600, so only its user and root
@@ -90,5 +113,6 @@ Access: the server listens on a unix socket with mode 0600, so only its user and
 funnel) adds `Tailscale-User-Login`; `allow_logins` lets only the listed logins in. The pages hold
 the owner's private conversations: never expose the socket or the port any other way.
 
-Remove: `sudo tailscale serve --https=8799 off`, `systemctl --user disable --now devtrace`, delete
+Remove: `sudo tailscale serve --https=8799 off`, `sudo tailscale funnel --https=10000 --set-path=/devtrace off`,
+`systemctl --user disable --now devtrace devtrace-otp-notify.timer`, delete
 `~/.local/share/devtrace`, `~/.config/devtrace`, `~/.local/state/devtrace`.

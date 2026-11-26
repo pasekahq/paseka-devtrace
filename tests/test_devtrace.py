@@ -9,7 +9,10 @@ import threading
 import unittest
 import urllib.request
 
+from urllib.parse import urlencode
+
 from devtrace import config, headlog, index, ingest, journal, util, web
+from devtrace.auth import AUTH_WINDOW, Auth
 from tests import fixtures
 
 
@@ -237,6 +240,134 @@ class UnixSocketTest(Base):
         finally:
             srv.shutdown()
             srv.server_close()
+
+
+HOST = "host.example.ts.net:10000"
+ORIGIN = "https://" + HOST
+
+
+class PublicTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.col.poll()
+        p = self.cfg.public
+        p.listen = "unix:" + os.path.join(self.dir, "run", "public.sock")
+        p.origin = ORIGIN
+        p.auth_dir = os.path.join(self.dir, "auth")
+        self.now = [1_800_000_000.0]
+        self.auth = Auth(p.auth_dir, clock=lambda: self.now[0])
+        self.srv = web.serve_public(self.cfg, self.col, self.auth)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        super().tearDown()
+
+    def req(self, path, method="GET", headers=None, body=None):
+        return web.fetch_full("unix:" + self.cfg.public.unix_path, path, {"Host": HOST, **(headers or {})}, method=method, body=body)
+
+    @staticmethod
+    def set_cookies(headers):
+        out = {}
+        for k, v in headers:
+            if k.lower() == "set-cookie":
+                name, _, rest = v.partition("=")
+                out[name] = (rest.split(";", 1)[0], v)
+        return out
+
+    def login(self, code, origin=ORIGIN, next_path="/turn/1/2", query=""):
+        _, _, h = self.req("/auth/login")
+        csrf = self.set_cookies(h)["__Secure-devtrace-csrf"][0]
+        form = urlencode({"csrf": csrf, "code": code, "next": next_path}).encode()
+        return self.req("/auth/login" + query, "POST", {
+            "Origin": origin, "Cookie": f"__Secure-devtrace-csrf={csrf}",
+            "Content-Type": "application/x-www-form-urlencoded", "Content-Length": str(len(form))}, form)
+
+    def session(self):
+        code = self.auth.issue()
+        status, _, h = self.login(code)
+        self.assertEqual(status, 303)
+        return self.set_cookies(h)["__Secure-devtrace-session"]
+
+    def test_every_page_needs_a_session_whatever_the_headers(self):
+        st, body, h = self.req("/secretary", headers={"Tailscale-User-Login": "owner@example.com", "X-Forwarded-For": "1.2.3.4"})
+        self.assertEqual(st, 401)
+        self.assertIn("devtrace: вход", body.decode())
+        self.assertNotIn("agent:main", body.decode())
+        self.assertIn("script-src 'self'", dict(h)["Content-Security-Policy"])
+
+    def test_login_then_pages_with_prefixed_links(self):
+        token, raw = self.session()
+        self.assertIn("Path=/devtrace/", raw)
+        for attr in ("Secure", "HttpOnly", "SameSite=Strict"):
+            self.assertIn(attr, raw)
+        st, body, _ = self.req("/turn/1/2", headers={"Cookie": f"__Secure-devtrace-session={token}"})
+        self.assertEqual(st, 200)
+        html = body.decode()
+        self.assertIn('href="/devtrace/secretary"', html)
+        self.assertIn("href='/devtrace/turn/1/2/prompt/0'", html)
+        self.assertNotIn('href="/secretary"', html)
+        self.assertIn('src="/devtrace/ui.js"', html)
+
+    def test_redirect_goes_to_next_under_prefix(self):
+        code = self.auth.issue()
+        st, _, h = self.login(code, next_path="//evil.example/x")
+        self.assertEqual(dict(h)["Location"], "/devtrace/")
+        code = self.auth.issue()
+        st, _, h = self.login(code, next_path="/card/h_1234abcd")
+        self.assertEqual(dict(h)["Location"], "/devtrace/card/h_1234abcd")
+
+    def test_code_is_single_use_and_expires(self):
+        code = self.auth.issue()
+        self.assertEqual(self.login(code)[0], 303)
+        self.assertEqual(self.login(code)[0], 403)
+        code = self.auth.issue()
+        self.now[0] += AUTH_WINDOW + 1
+        self.assertEqual(self.login(code)[0], 403)
+        reasons = [r[3] for r in self.auth.recent() if r[1] == "failed"]
+        self.assertEqual(reasons[:2], ["expired", "consumed"])
+
+    def test_foreign_origin_host_and_query_are_refused(self):
+        code = self.auth.issue()
+        self.assertEqual(self.login(code, origin="https://evil.example")[0], 403)
+        self.assertEqual(self.login(code, query="?code=" + code)[0], 400)
+        st, _, _ = self.req("/", headers={"Host": "other.example"})
+        self.assertEqual(st, 403)
+        self.assertEqual(self.login(code)[0], 303)  # the code survived the refused attempts
+
+    def test_rate_limit_per_ip(self):
+        self.auth.issue()
+        for _ in range(5):
+            self.assertEqual(self.login("AAAAA-AAAAA")[0], 403)
+        code = self.auth.issue()
+        self.assertEqual(self.login(code)[0], 429)
+
+    def test_cross_site_fetch_blocked_navigation_gets_the_form(self):
+        st, _, _ = self.req("/qb", headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"})
+        self.assertEqual(st, 403)
+        st, body, _ = self.req("/?code=ABCDE-FGHJK", headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"})
+        self.assertEqual(st, 200)
+        self.assertIn("value='ABCDE-FGHJK'", body.decode())
+
+    def test_revoke_all_ends_sessions(self):
+        token, _ = self.session()
+        self.auth.revoke_all()
+        st, _, _ = self.req("/", headers={"Cookie": f"__Secure-devtrace-session={token}"})
+        self.assertEqual(st, 200)  # the login form again
+        st, _, _ = self.req("/qb", headers={"Cookie": f"__Secure-devtrace-session={token}"})
+        self.assertEqual(st, 401)
+
+    def test_only_login_may_post(self):
+        token, _ = self.session()
+        st, _, _ = self.req("/qb", "POST", {"Cookie": f"__Secure-devtrace-session={token}", "Content-Length": "0"}, b"")
+        self.assertEqual(st, 405)
+
+    def test_auth_files_are_owner_only(self):
+        self.auth.issue()
+        self.assertEqual(os.stat(os.path.join(self.cfg.public.auth_dir, "auth.sqlite3")).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(self.cfg.public.auth_dir).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(self.cfg.public.unix_path).st_mode & 0o777, 0o600)
 
 
 class ConfigTest(unittest.TestCase):

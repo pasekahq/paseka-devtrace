@@ -65,7 +65,7 @@ def page(title: str, body: str, path: str = "/") -> str:
     return (
         "<!doctype html><html lang=ru><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width,initial-scale=1">'
-        f"<title>{esc(title)} · devtrace</title><style>{CSS}</style></head><body>"
+        f"<title>{esc(title)} · devtrace</title><style>{CSS}</style><script src=\"/ui.js\" defer></script></head><body>"
         f"<header><b>devtrace</b><nav>{nav}</nav></header><main>{body}</main></body></html>"
     )
 
@@ -150,3 +150,34 @@ def qs(params: dict) -> str:
     from urllib.parse import urlencode
 
     return urlencode({k: v for k, v in params.items() if v not in (None, "")})
+
+
+UI_JS = """document.addEventListener('change', e => {
+  if (e.target.matches('[data-autosubmit]') && e.target.form) e.target.form.submit();
+});
+"""
+
+CSP = ("default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; "
+       "frame-ancestors 'none'; base-uri 'none'")
+
+
+def login_page(action: str, csrf: str, code: str, next_path: str, failed: bool, locked: bool) -> str:
+    msg = ""
+    if locked:
+        msg = "<p class=err>Слишком много неудачных попыток. Подождите 10 минут.</p>"
+    elif failed:
+        msg = "<p class=err>Код неверный или истёк. Выпустите новый и попробуйте снова.</p>"
+    body = (
+        "<h1>devtrace: вход</h1><p class=mut>Одноразовый код выпускается на сервере: "
+        "<span class=mono>python3 -m devtrace otp issue</span>. Он действует 10 минут.</p>" + msg +
+        f"<form method=post action='{esc(action)}' class=filters>"
+        f"<input type=hidden name=csrf value='{esc(csrf)}'><input type=hidden name=next value='{esc(next_path)}'>"
+        f"<label>Код <input name=code value='{esc(code)}' autocomplete=one-time-code autocapitalize=off "
+        "autocorrect=off spellcheck=false size=14 maxlength=64 required autofocus></label>"
+        "<button type=submit>Войти</button></form>"
+    )
+    return (
+        "<!doctype html><html lang=ru><head><meta charset=utf-8>"
+        '<meta name=viewport content="width=device-width,initial-scale=1">'
+        f"<title>Вход · devtrace</title><style>{CSS}</style></head><body><main>{body}</main></body></html>"
+    )

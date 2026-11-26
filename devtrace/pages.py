@@ -162,9 +162,9 @@ def secretary(ctx: Ctx) -> str:
     )
     body = [
         "<h1>Секретарь: ходы движка ulei</h1>",
-        "<form class=filters><label>Сессия <select name=session onchange='this.form.submit()'><option value=''>все</option>",
+        "<form class=filters><label>Сессия <select name=session data-autosubmit><option value=''>все</option>",
         opts, "</select></label>",
-        f"<label><input type=checkbox name=flagged value=1 {'checked' if flagged else ''} onchange='this.form.submit()'> только с флагами</label></form>",
+        f"<label><input type=checkbox name=flagged value=1 {'checked' if flagged else ''} data-autosubmit> только с флагами</label></form>",
         _turns_table(ctx, rows),
     ]
     return page("Секретарь", "".join(body), ctx.path)
@@ -450,7 +450,7 @@ def hive(ctx: Ctx) -> str:
         "SELECT coalesce(nullif(model,''), vendor) m, role, count(*) n, avg(duration_s) d, sum(duration_s) s, "
         "sum(case when exit_code not in (0) or error is not null then 1 else 0 end) bad "
         "FROM hive_runs WHERE started_at>=? GROUP BY 1, 2 ORDER BY s DESC", (since,)).fetchall()
-    sel = lambda name, vals, cur: (f"<select name={name} onchange='this.form.submit()'><option value=''>все</option>" + "".join(
+    sel = lambda name, vals, cur: (f"<select name={name} data-autosubmit><option value=''>все</option>" + "".join(
         f"<option {'selected' if v == cur else ''}>{esc(v)}</option>" for v in vals) + "</select>")
     body = ["<h1>Улей</h1><h2>Запуски за 24 часа</h2><table><tr><th>Модель / исполнитель</th><th>Роль</th><th class=num>Запусков</th>"
             "<th class=num>Среднее</th><th class=num>Всего</th><th class=num>С ошибкой</th></tr>"]
@@ -460,7 +460,7 @@ def hive(ctx: Ctx) -> str:
     body.append("</table><h2>Карточки</h2>")
     body.append(f"<form class=filters><label>Состояние {sel('state', states, state)}</label><label>Класс {sel('cls', classes, cls)}</label>"
                 f"<label>Поиск <input name=q value='{esc(text)}' placeholder='название или id'></label>"
-                f"<label><input type=checkbox name=flagged value=1 {'checked' if flagged else ''} onchange='this.form.submit()'> только с флагами</label></form>")
+                f"<label><input type=checkbox name=flagged value=1 {'checked' if flagged else ''} data-autosubmit> только с флагами</label></form>")
     body.append(_cards_table(ctx, rows))
     return page("Улей", "".join(body), ctx.path)
 
@@ -807,7 +807,7 @@ def logs_page(ctx: Ctx) -> str:
         args.append(f"%{text}%")
     rows = ctx.idx.execute("SELECT * FROM logs" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY ts DESC LIMIT 400", args).fetchall()
     units = ctx.idx.execute("SELECT unit, count(*) n FROM logs GROUP BY unit ORDER BY n DESC").fetchall()
-    sel = "<select name=unit onchange='this.form.submit()'><option value=''>все</option>" + "".join(
+    sel = "<select name=unit data-autosubmit><option value=''>все</option>" + "".join(
         f"<option value='{esc(u['unit'])}' {'selected' if u['unit'] == unit else ''}>{esc(u['unit'])} ({u['n']})</option>" for u in units) + "</select>"
     body = [f"<h1>Логи</h1><form class=filters><label>Юнит {sel}</label><label>Текст <input name=q value='{esc(text)}'></label></form>", _logs_table(rows)]
     return page("Логи", "".join(body), ctx.path)

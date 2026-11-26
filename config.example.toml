@@ -30,3 +30,16 @@ steps_per_turn = 15
 cache_write_tokens = 20000
 run_seconds = 1800.0
 card_retries = 3
+
+# Public access through Tailscale Funnel with one-time codes (the Pulse scheme). Every request on
+# this socket needs a session; headers grant nothing here. Funnel maps <origin><prefix>/ to it:
+#   sudo tailscale funnel --bg --https=10000 --set-path=/devtrace unix:/run/user/1001/devtrace/public.sock
+[public]
+listen = "unix:/run/user/1001/devtrace/public.sock"
+origin = "https://<host>.<tailnet>.ts.net:10000"   # exact origin the browser sees
+prefix = "/devtrace"
+auth_dir = "/home/dev/.local/state/devtrace/auth"
+session_days = 14.0
+# `otp notify` (timer) tells the owner's inbox about every login, like Pulse
+inbox_lib = "/home/dev/secretary-agent/brain/event_inbox"
+owner_inbox = "/home/dev/.hermes/profiles/secretary/owner-inbox"

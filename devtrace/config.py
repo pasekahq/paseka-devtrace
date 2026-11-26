@@ -31,6 +31,26 @@ class Sources:
 
 
 @dataclass
+class Public:
+    """The public listener behind Tailscale Funnel: every request needs a one-time-code session."""
+    listen: str = ""                   # "unix:/path"; empty = no public listener
+    origin: str = ""                   # exact https origin the browser sees, e.g. https://host.ts.net:10000
+    prefix: str = "/devtrace"          # Funnel path; Funnel strips it before forwarding
+    auth_dir: str = ""                 # auth.sqlite3 lives here (owner-only)
+    session_days: float = 14.0
+    inbox_lib: str = ""                # the secretary's event_inbox library, for `otp notify`
+    owner_inbox: str = ""
+
+    @property
+    def unix_path(self) -> str | None:
+        return self.listen[5:] if self.listen.startswith("unix:") else None
+
+    @property
+    def host(self) -> str:
+        return self.origin.split("://", 1)[-1]
+
+
+@dataclass
 class Config:
     listen: str = "127.0.0.1:8799"
     index: str = "devtrace.sqlite3"
@@ -42,6 +62,7 @@ class Config:
     tz: str = ""  # IANA name; empty = the host's local time
     sources: Sources = field(default_factory=Sources)
     thresholds: Thresholds = field(default_factory=Thresholds)
+    public: Public = field(default_factory=Public)
     path: str = ""
 
     @property
@@ -64,7 +85,7 @@ def _fill(obj, data: dict, where: str):
         if not hasattr(obj, key):
             raise ValueError(f"config: unknown key {where}{key}")
         current = getattr(obj, key)
-        if isinstance(current, (Sources, Thresholds)):
+        if isinstance(current, (Sources, Thresholds, Public)):
             if not isinstance(value, dict):
                 raise ValueError(f"config: {where}{key} must be a table")
             _fill(current, value, f"{where}{key}.")
@@ -83,4 +104,14 @@ def load(path: str) -> Config:
     cfg.path = str(path)
     if not cfg.unix_path:
         cfg.host_port  # validates listen
+    p = cfg.public
+    if p.listen:
+        if not p.unix_path:
+            raise ValueError("config: public.listen must be unix:/path (a TCP port would be reachable by every local user)")
+        if not p.origin.startswith("https://"):
+            raise ValueError("config: public.origin must be the exact https origin")
+        if not p.auth_dir:
+            raise ValueError("config: public.auth_dir is required")
+        if not (p.prefix.startswith("/") and not p.prefix.endswith("/")):
+            raise ValueError("config: public.prefix must look like /devtrace")
     return cfg

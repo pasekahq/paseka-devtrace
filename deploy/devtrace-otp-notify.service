@@ -1,0 +1,9 @@
+[Unit]
+Description=devtrace: tell the owner's inbox about public logins
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/devtrace
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m devtrace otp notify --config %h/.config/devtrace/devtrace.toml
+Nice=15
