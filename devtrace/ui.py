@@ -34,6 +34,8 @@ tr:hover td{background:var(--sel)}
 .pill{display:inline-block;padding:0 6px;border-radius:4px;background:var(--code);font-size:12px}
 .note{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--warn);padding:8px 12px;border-radius:6px;margin:10px 0}
 details{margin:4px 0}summary{cursor:pointer}
+details.heavy{margin:0}details.heavy>summary{list-style:none}details.heavy>summary::before{content:"▸ ";color:var(--mut)}
+details.heavy[open]>summary::before{content:"▾ "}details.heavy[open]>summary{margin-bottom:6px}
 .wf{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
 .wf .row{display:grid;grid-template-columns:260px 1fr 90px;gap:8px;align-items:center;min-height:20px}
 .wf .lab{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px}

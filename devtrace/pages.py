@@ -356,11 +356,12 @@ def prompt_page(ctx: Ctx, sid: int, turn: int, step: int) -> str:
     body.append(f"<h2>Добавилось с предыдущего шага: {len(added)} сообщ., ≈{fmt_tok(p.est(sum(m.chars() for m in added)))} токенов</h2>")
     body.extend(_render_msg(m) for m in added)
     biggest = sorted(p.live, key=lambda m: -m.chars())[:10]
-    body.append("<h2>Самые тяжёлые сообщения в контексте</h2><table><tr><th class=num>seq</th><th class=num>ход</th>"
+    body.append("<h2>Самые тяжёлые сообщения в контексте</h2><p class='mut small'>Нажмите на строку, чтобы раскрыть сообщение целиком.</p><table><tr><th class=num>seq</th><th class=num>ход</th>"
                 "<th>роль</th><th>что внутри</th><th class=num>символов</th><th class=num>≈ токенов</th></tr>")
     for m in biggest:
         body.append(f"<tr><td class=num>{m.seq}</td><td class=num><a href='/turn/{sid}/{m.turn}'>{m.turn}</a></td><td>{esc(m.role)}</td>"
-                    f"<td class=small>{esc(_msg_summary(m))}</td><td class=num>{fmt_int(m.chars())}</td><td class=num>{fmt_tok(p.est(m.chars()))}</td></tr>")
+                    f"<td class=small><details class=heavy><summary>{esc(_msg_summary(m))}</summary>{_render_msg(m, full=True)}</details></td>"
+                    f"<td class=num>{fmt_int(m.chars())}</td><td class=num>{fmt_tok(p.est(m.chars()))}</td></tr>")
     body.append("</table>")
     body.append(f"<h2>Системный промпт: {fmt_int(len(p.system))} символов, ≈{fmt_tok(est_sys)} токенов</h2>"
                 f"<details><summary>показать</summary>{pre(p.system, 400_000)}</details>")

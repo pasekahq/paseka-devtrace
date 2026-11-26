@@ -212,6 +212,10 @@ class WebTest(Base):
             self.assertEqual(code, 200, f"{path}: {body[:2000]}")
             self.assertIn(needle, body, path)
         self.assertIn('href="/card/h_1234abcd"', self.get("/turn/1/2")[1])  # card ids become links
+        prompt = self.get("/turn/1/2/prompt/2")[1]
+        heavy = prompt.split("Самые тяжёлые сообщения", 1)[1].split("</table>", 1)[0]
+        self.assertIn("<details class=heavy><summary>результат", heavy)  # a row opens to the whole message
+        self.assertIn("L" * 30_000, heavy)
 
     def test_not_found(self):
         self.assertEqual(self.get("/turn/1/99")[0], 404)
