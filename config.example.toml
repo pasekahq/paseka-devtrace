@@ -14,7 +14,7 @@ allow_logins = []                  # e.g. ["owner@example.com"]
 
 [sources]
 engine_journal = "/home/dev/.local/state/ulei/engine/journal.sqlite3"
-# The engine's debug trace (ulei ADR-0087, `engine.trace_file`): exact turn context, garden calls,
+# The engine's debug trace (ulei ADR-0092, `engine.trace_file`): exact turn context, garden calls,
 # per-request and per-tool times, tool definitions. Empty or missing file = the pages fall back
 # to estimates.
 engine_trace = "/home/dev/.local/state/ulei/engine/trace.ndjson"

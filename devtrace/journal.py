@@ -149,7 +149,7 @@ def changed_turns(conn: sqlite3.Connection, after_n: int) -> tuple[list[tuple[in
     return [(r[0], r[1]) for r in rows], top
 
 
-# --- engine trace (ulei ADR-0087) -------------------------------------------------------------
+# --- engine trace (ulei ADR-0092) -------------------------------------------------------------
 
 
 @dataclass

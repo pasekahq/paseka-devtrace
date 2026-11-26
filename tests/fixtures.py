@@ -331,7 +331,7 @@ REMINDER = "\n\nНапоминание: отвечай коротко."
 
 
 def trace_lines() -> list[dict]:
-    """The engine's debug trace (ulei ADR-0087) of turns 1 and 2, on the ledger's clock."""
+    """The engine's debug trace (ulei ADR-0092) of turns 1 and 2, on the ledger's clock."""
     out = []
 
     def line(kind, turn, at, **fields):

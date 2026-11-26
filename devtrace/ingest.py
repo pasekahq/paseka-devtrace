@@ -125,7 +125,7 @@ def _ledger_bucket_flags(conn, cfg: Config, client, route, hour: int) -> None:
     index.replace_flags(conn, "qb", ref, flags)
 
 
-# --- engine trace (ulei ADR-0087) ------------------------------------------------------------
+# --- engine trace (ulei ADR-0092) ------------------------------------------------------------
 
 TRACE_VERSION = 1
 

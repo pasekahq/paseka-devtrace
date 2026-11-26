@@ -17,7 +17,7 @@ Python 3.12, standard library only.
 | `hive.db` | cards, events, runs, gates, links | `events.id`, `runs.id`; open runs are re-read until they end |
 | `head.log` of a hive run (Claude Code stream-json) | a head's model calls and tool calls with timestamps | read when the run is opened |
 | journald of the `ulei-*` units | warnings such as garden timeouts | journal cursor |
-| engine debug trace (`engine.trace_file`, ulei ADR-0087) | the exact turn context, the garden call, each request and tool call in ms, the tool definitions a request sent | inode + offset, rotation to `<file>.1` |
+| engine debug trace (`engine.trace_file`, ulei ADR-0092) | the exact turn context, the garden call, each request and tool call in ms, the tool definitions a request sent | inode + offset, rotation to `<file>.1` |
 
 The engine and qb are joined by request id (`s<session>-t<turn>-<step>-<tag>`), the hive and its
 heads by card and run id. Product databases are opened read-only (`mode=ro`) and read in short
