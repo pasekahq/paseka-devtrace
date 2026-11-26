@@ -1,0 +1,6 @@
+[project]
+name = "paseka-devtrace"
+version = "0.1.0"
+description = "Developer trace console for the Paseka host: secretary turns, qb calls, hive runs"
+requires-python = ">=3.12"
+dependencies = []

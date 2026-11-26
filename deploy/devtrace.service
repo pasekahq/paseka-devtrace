@@ -1,0 +1,22 @@
+# systemd user unit: ~/.config/systemd/user/devtrace.service of the user that owns the sources.
+[Unit]
+Description=devtrace: developer trace console of Paseka (read-only, localhost)
+After=default.target
+
+[Service]
+Type=simple
+Slice=background.slice
+WorkingDirectory=%h/.local/share/devtrace
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -m devtrace serve --config %h/.config/devtrace/devtrace.toml
+Restart=on-failure
+RestartSec=10
+Nice=15
+IOSchedulingClass=idle
+CPUWeight=20
+IOWeight=10
+MemoryHigh=192M
+MemoryMax=320M
+
+[Install]
+WantedBy=default.target

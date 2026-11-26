@@ -1,0 +1,32 @@
+# devtrace config for the live host 5wce (user dev). Every key is optional; unknown keys are refused.
+
+# A unix socket with mode 0600: only its user and root (tailscaled) can connect, other users of
+# the host cannot. "127.0.0.1:8799" works too, for a single-user machine.
+listen = "unix:/run/user/1001/devtrace/devtrace.sock"
+index = "/home/dev/.local/state/devtrace/index.sqlite3"
+poll_seconds = 10
+backfill_days = 7                  # how far back the first start reads the ledger and hive.db
+log_backfill_days = 1
+retention_days = 30                # index rows older than this are dropped; the sources keep theirs
+tz = ""                            # IANA name, empty = the host's local time
+# Tailscale-User-Login values allowed in (tailscale serve sets the header); empty = no check
+allow_logins = []                  # e.g. ["owner@example.com"]
+
+[sources]
+engine_journal = "/home/dev/.local/state/ulei/engine/journal.sqlite3"
+qb_usage = "/home/dev/.local/state/qb-gateway/usage/usage.jsonl"
+hive_db = "/home/dev/secretary-data/hive/hive.db"
+# qb-gateway and hive-dispatcher are left out on purpose: ~23k lines a day that repeat the
+# ledger and the hive events.
+log_units = ["ulei-engine"]
+log_user_units = ["ulei-tg", "ulei-inbox", "ulei-garden", "ulei-memory", "ulei-hive-mcp"]
+
+[thresholds]
+ctx_tokens = 150000
+tool_result_bytes = 20000
+tool_gap_seconds = 30.0
+head_tool_seconds = 60.0
+steps_per_turn = 15
+cache_write_tokens = 20000
+run_seconds = 1800.0
+card_retries = 3
