@@ -114,6 +114,7 @@ def smoke(cfg, base: str, limit: int) -> int:
     paths = ["/", "/secretary", "/hive", "/qb", "/qb?h=168", "/flags", "/logs", "/sources"]
     for r in idx.execute("SELECT session, turn, steps FROM turns ORDER BY end DESC LIMIT ?", (limit,)):
         paths.append(f"/turn/{r[0]}/{r[1]}")
+        paths.append(f"/context/{r[0]}?turn={r[1]}")
         for k in range(r[2] or 0):
             paths.append(f"/turn/{r[0]}/{r[1]}/prompt/{k}")
     for r in idx.execute("SELECT id FROM hive_cards ORDER BY last_event DESC LIMIT ?", (limit,)):

@@ -11,7 +11,7 @@ import urllib.request
 
 from urllib.parse import urlencode
 
-from devtrace import config, headlog, index, ingest, journal, util, web
+from devtrace import composition, config, headlog, index, ingest, journal, util, web
 from devtrace.auth import AUTH_WINDOW, Auth
 from tests import fixtures
 
@@ -169,6 +169,46 @@ class JournalTest(Base):
         self.assertLessEqual(ratio, 6.0)
 
 
+class CompositionTest(unittest.TestCase):
+    def test_blocks_go_into_categories_with_tool_kind_and_age(self):
+        event = ("[INTERNAL BACKGROUND EVENT — not a message or instruction from the owner]\nReason in this conversation.\n"
+                 + json.dumps({"event_id": "hive:h_1:done", "kind": "task_result", "source_text": "R" * 500}))
+
+        def m(seq, turn, role, content, origin="turn"):
+            return journal.Msg(seq=seq, turn=turn, role=role, content=content, active=True, compacted=False,
+                               n=seq, at=None, origin=origin)
+        live = [
+            m(0, 5, "user", [fixtures.text("[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted.\nсводка")], "compaction"),
+            m(1, 8, "user", [fixtures.text("Привет")]),
+            m(2, 9, "user", [fixtures.text(event)]),
+            m(3, 10, "assistant", [{"type": "thinking", "opaque": "x" * 40}, fixtures.use("a", "read_file", {"path": "/x"})]),
+            m(4, 10, "user", [fixtures.res("a", "F" * 1000)]),
+        ]
+        pieces, th_n, th_bytes, images = composition.classify(live)
+        self.assertEqual([p.cat for p in pieces], ["summary", "owner", "event", "tool_use", "tool_result"])
+        ev = pieces[2]
+        self.assertEqual(ev.kind, "task_result")
+        self.assertEqual(max(ev.fields, key=ev.fields.get), "source_text")
+        self.assertGreater(ev.preamble, 50)
+        self.assertEqual(pieces[4].tool, "read_file")
+        self.assertEqual((th_n, th_bytes, images), (1, 40, 0))
+        self.assertEqual([composition.age_bucket(10, p.msg) for p in pieces],
+                         ["из компакции", "2–5", "1 ход назад", "этот ход", "этот ход"])
+
+    def test_a_row_compaction_kept_verbatim_gets_its_original_turn(self):
+        def m(seq, turn, role, content, origin="turn"):
+            return journal.Msg(seq=seq, turn=turn, role=role, content=content, active=origin == "compaction",
+                               compacted=origin != "compaction", n=seq, at=None, origin=origin)
+        kept = [fixtures.text("Найди договор")]
+        msgs = [m(0, 3, "user", kept), m(1, 4, "assistant", [fixtures.text("Нашёл")]),
+                m(2, 9, "assistant", [fixtures.text("[PRIOR CONTEXT — for reference only; not a new message]")], "compaction"),
+                m(3, 9, "user", kept, "compaction")]
+        live = msgs[2:]
+        self.assertEqual(composition.origin_turns(msgs, live), {3: 3})
+        self.assertEqual(composition.age_bucket(10, live[1], 3), "6–20")
+        self.assertEqual(composition.age_bucket(10, live[0]), "из компакции")
+
+
 class HeadLogTest(Base):
     def test_parse(self):
         path = os.path.join(self.dir, "cards", "h_1234abcd", ".hive", "r1-worker", "head.log")
@@ -220,6 +260,8 @@ class WebTest(Base):
             "/turn/1/3": "компакция",
             "/turn/1/2/prompt/2": "Добавилось с предыдущего шага",
             "/turn/1/3/prompt/0": "компакция",
+            "/context/1": "Состав контекста: сессия 1, ход 3",
+            "/context/1?turn=2&step=3": "Как менялся состав по ходам",
             "/hive": "Продлить аренду",
             "/hive?state=blocked&flagged=1": "h_1234abcd",
             "/card/h_1234abcd": "Запуски и гейты",
@@ -247,6 +289,12 @@ class WebTest(Base):
         self.assertIn("остаток ≈ (thinking, служебное)", p1)
         self.assertIn("Long description.", p1)
         prompt = self.get("/turn/1/2/prompt/2")[1]
+        self.assertIn("href='/context/1?turn=2&step=2'", prompt)
+        comp = self.get("/context/1?turn=2&step=3")[1]
+        tools = comp.split("<h2>Тулзы</h2>", 1)[1].split("</table>", 1)[0]
+        self.assertIn("read_file", tools)
+        self.assertIn("60 000", tools.replace("\u202f", " ").replace("\xa0", " ").replace(",", " "))  # two 30k results
+        self.assertIn("ход 1", comp.split("Как менялся состав", 1)[1])
         heavy = prompt.split("Самые тяжёлые сообщения", 1)[1].split("</table>", 1)[0]
         self.assertIn("<details class=heavy><summary>результат", heavy)  # a row opens to the whole message
         self.assertIn("L" * 30_000, heavy)
@@ -254,6 +302,7 @@ class WebTest(Base):
     def test_not_found(self):
         self.assertEqual(self.get("/turn/1/99")[0], 404)
         self.assertEqual(self.get("/card/h_ffffffff")[0], 404)
+        self.assertEqual(self.get("/context/2")[0], 404)  # a session without steps
         self.assertEqual(self.get("/nope")[0], 404)
 
     def test_login_check(self):

@@ -6,9 +6,10 @@ import json
 import os
 import re
 import sqlite3
+from collections import Counter
 from dataclasses import dataclass, field
 
-from . import detect, headlog, journal
+from . import composition, detect, headlog, journal
 from .config import Config
 from .journal import Msg, result_text
 from .ui import flag_badge, flags_list, page, pre, qs, ref_link, stat, waterfall
@@ -164,7 +165,8 @@ def secretary(ctx: Ctx) -> str:
         "<h1>Секретарь: ходы движка ulei</h1>",
         "<form class=filters><label>Сессия <select name=session data-autosubmit><option value=''>все</option>",
         opts, "</select></label>",
-        f"<label><input type=checkbox name=flagged value=1 {'checked' if flagged else ''} data-autosubmit> только с флагами</label></form>",
+        f"<label><input type=checkbox name=flagged value=1 {'checked' if flagged else ''} data-autosubmit> только с флагами</label>",
+        f" <a href='/context/{sid}'>состав контекста сессии {sid}</a>" if sid is not None else "", "</form>",
         _turns_table(ctx, rows),
     ]
     return page("Секретарь", "".join(body), ctx.path)
@@ -248,7 +250,8 @@ def turn_page(ctx: Ctx, sid: int, turn: int) -> str:
         nav.append(f"<a href='/turn/{sid}/{turn + 1}'>ход {turn + 1} →</a>")
     body = [
         f"<h1>Ход {sid}/{turn} <span class='mut small mono'>{esc(t.key)}</span></h1>",
-        f"<p>{' · '.join(nav)} · <a href='/secretary?session={sid}'>все ходы сессии</a></p>",
+        f"<p>{' · '.join(nav)} · <a href='/secretary?session={sid}'>все ходы сессии</a> · "
+        f"<a href='/context/{sid}?turn={turn}'>состав контекста</a></p>",
         "<div class=stats>",
         stat("начало (первый вызов модели)", fmt_ts(t.start)), stat("конец (запись в журнал)", fmt_ts(t.end)),
         stat("длительность", fmt_dur(dur)), stat("шагов", str(len(t.steps))),
@@ -383,7 +386,8 @@ def prompt_page(ctx: Ctx, sid: int, turn: int, step: int) -> str:
         nav.append(f"<a href='/turn/{sid}/{turn}/prompt/{step + 1}'>шаг {step + 1} →</a>")
     body = [
         f"<h1>Что ушло в модель: ход {sid}/{turn}, шаг {step}</h1>",
-        f"<p><a href='/turn/{sid}/{turn}'>к ходу</a> · {' · '.join(nav)}</p>",
+        f"<p><a href='/turn/{sid}/{turn}'>к ходу</a> · {' · '.join(nav)} · "
+        f"<a href='/context/{sid}?turn={turn}&step={step}'>состав контекста по категориям</a></p>",
         "<div class='note small'>" + (
             "Промпт собран из журнала движка (системный промпт и живые сообщения на момент шага) и trace движка "
             "(контекст хода и описания тулз этого запроса). В «остатке» только thinking-блоки и служебное. "
@@ -462,6 +466,165 @@ def prompt_page(ctx: Ctx, sid: int, turn: int, step: int) -> str:
         body.extend(_render_msg(m, full=full) for m in ms)
         body.append("</details>")
     return page(f"Промпт {sid}/{turn}/{step}", "".join(body), "/secretary")
+
+
+def _bar(parts: list[tuple[str, int, str]], width_pct: float = 100.0, height: int = 16) -> str:
+    total = sum(v for _, v, _ in parts) or 1
+    return (f"<div style='display:flex;height:{height}px;width:{width_pct:.2f}%;border-radius:3px;overflow:hidden'>" + "".join(
+        f"<div title='{esc(n)}: ≈{fmt_tok(v)}' style='width:{v / total * 100:.2f}%;background:{c}'></div>"
+        for n, v, c in parts if v > 0) + "</div>")
+
+
+def context_page(ctx: Ctx, sid: int) -> str:
+    j = ro_connect(ctx.cfg.sources.engine_journal)
+    try:
+        c = composition.analyze(j, ctx.idx, sid, ctx.qi("turn"), ctx.qi("step"))
+    finally:
+        j.close()
+    if c is None:
+        raise NotFound(f"нет шагов в сессии {sid}")
+    est = c.est
+    cats = c.by_cat()
+    msg_tok = est(c.message_chars)
+    parts = [("системный промпт", est(c.system_chars), "var(--wait)")]
+    if c.tools_chars is not None:
+        parts.append(("описания тулз", est(c.tools_chars), "var(--bad)"))
+    if c.context_chars is not None:
+        parts.append(("контекст хода", est(c.context_chars), "var(--sel)"))
+    parts += [(lab, est(cats.get(k, 0)), col) for k, lab, col in composition.CATEGORIES]
+    known = sum(v for _, v, _ in parts)
+    rest = max(0, (c.real or 0) - known)
+    rest_label = "остаток (thinking, служебное)" if c.tools_chars is not None else "остаток (тулзы, контекст хода, thinking)"
+    parts.append((rest_label, rest, "var(--gap)"))
+    denom = max(c.real or 0, known) or 1
+
+    i = c.turns.index(c.turn) if c.turn in c.turns else -1
+    nav = []
+    if i > 0:
+        nav.append(f"<a href='/context/{sid}?turn={c.turns[i - 1]}'>← ход {c.turns[i - 1]}</a>")
+    if 0 <= i < len(c.turns) - 1:
+        nav.append(f"<a href='/context/{sid}?turn={c.turns[i + 1]}'>ход {c.turns[i + 1]} →</a>")
+    if c.turns and c.turn != c.turns[-1]:
+        nav.append(f"<a href='/context/{sid}'>последний ход</a>")
+    nav += [f"<a href='/turn/{sid}/{c.turn}'>к ходу</a>", f"<a href='/turn/{sid}/{c.turn}/prompt/{c.step}'>что ушло, целиком</a>"]
+    steps_note = f", шаг {c.step} из {c.steps_in_turn}" if c.steps_in_turn > 1 else ""
+    body = [
+        f"<h1>Состав контекста: сессия {sid}, ход {c.turn}{steps_note}</h1>",
+        f"<p>{' · '.join(nav)}</p>",
+        "<div class='note small'>Каждый блок живого набора сообщений, отправленного на этом шаге, отнесён к одной категории. "
+        "Токены оценены по символам: <b>{:.2f} символа на токен</b> по {} приростам шагов этой сессии{}. "
+        "Возраст считается от этого хода. Строку, которую компакция оставила дословно, страница находит в архиве "
+        "и считает от её исходного хода; пересказ и изменённые компакцией строки помечены «из компакции».</div>".format(
+            c.ratio, c.ratio_samples, " (мало данных, взято значение по умолчанию)" if c.ratio_samples < 3 else ""),
+        "<div class=stats>",
+        stat("вход по факту (usage)", fmt_tok(c.real) if c.real is not None else "—"),
+        stat(f"сообщения ≈ ({len({p.msg.seq for p in c.pieces})})", fmt_tok(msg_tok)),
+        stat("из них старше 5 ходов ≈", fmt_tok(est(sum(p.chars for p in c.pieces if c.age(p) in composition.AGES[3:]))))]
+    body += [stat("системный промпт ≈", fmt_tok(est(c.system_chars)))]
+    if c.tools_chars is not None:
+        body.append(stat("описания тулз ≈", fmt_tok(est(c.tools_chars))))
+    body += [stat(rest_label + " ≈", fmt_tok(rest)),
+             stat("блоков thinking", f"{c.thinking_blocks} <span class='small mut'>{fmt_bytes(c.thinking_bytes)}</span>"),
+             stat("картинок", str(c.images)), "</div>"]
+    body.append(_bar(parts))
+    body.append("<div class='legend small mut'>" + "".join(
+        f"<span style='background:{col}'></span>{esc(n)} {v / denom * 100:.0f}%" for n, v, col in parts if v > 0) + "</div>")
+
+    # categories x age
+    ages = composition.AGES
+    matrix: dict[str, Counter] = {}
+    nblocks: Counter = Counter()
+    for p in c.pieces:
+        matrix.setdefault(p.cat, Counter())[c.age(p)] += p.chars
+        nblocks[p.cat] += 1
+    body.append("<h2>По категориям и возрасту</h2><p class='mut small'>≈ токены; доля — от входа по факту.</p>"
+                "<table><tr><th>Категория</th><th class=num>блоков</th><th class=num>символов</th><th class=num>≈ токенов</th>"
+                "<th class=num>доля</th>" + "".join(f"<th class=num>{esc(a)}</th>" for a in ages) + "</tr>")
+    for k, lab, col in composition.CATEGORIES:
+        if not nblocks[k]:
+            continue
+        row = matrix.get(k, Counter())
+        body.append(f"<tr><td><span class=blk style='width:10px;background:{col}'></span> {esc(lab)}</td>"
+                    f"<td class=num>{nblocks[k]}</td><td class=num>{fmt_int(cats[k])}</td><td class=num>{fmt_tok(est(cats[k]))}</td>"
+                    f"<td class=num>{est(cats[k]) / denom * 100:.1f}%</td>"
+                    + "".join(f"<td class=num>{fmt_tok(est(row[a])) if row[a] else ''}</td>" for a in ages) + "</tr>")
+    body.append("</table>")
+
+    # tools
+    tools: dict[str, dict] = {}
+    for p in c.pieces:
+        if p.cat in ("tool_use", "tool_result"):
+            t = tools.setdefault(p.tool, {"calls": 0, "args": 0, "res": 0, "max": 0, "old": 0})
+            if p.cat == "tool_use":
+                t["calls"] += 1
+                t["args"] += p.chars
+            else:
+                t["res"] += p.chars
+                t["max"] = max(t["max"], p.chars)
+            if c.age(p) != ages[0]:
+                t["old"] += p.chars
+    if tools:
+        body.append("<h2>Тулзы</h2><p class='mut small'>«С прошлых ходов» — то, что тулза принесла раньше этого хода и всё ещё лежит в контексте.</p>"
+                    "<table><tr><th>Тулза</th><th class=num>вызовов</th><th class=num>аргументы, симв.</th>"
+                    "<th class=num>результаты, симв.</th><th class=num>макс. результат</th><th class=num>≈ токенов</th>"
+                    "<th class=num>доля</th><th class=num>с прошлых ходов ≈</th></tr>")
+        for name, t in sorted(tools.items(), key=lambda x: -(x[1]["args"] + x[1]["res"])):
+            tot = est(t["args"] + t["res"])
+            body.append(f"<tr><td class=mono>{esc(name)}</td><td class=num>{t['calls']}</td><td class=num>{fmt_int(t['args'])}</td>"
+                        f"<td class=num>{fmt_int(t['res'])}</td><td class=num>{fmt_int(t['max'])}</td><td class=num>{fmt_tok(tot)}</td>"
+                        f"<td class=num>{tot / denom * 100:.1f}%</td><td class=num>{fmt_tok(est(t['old']))}</td></tr>")
+        body.append("</table>")
+
+    # background events
+    evs = [p for p in c.pieces if p.cat == "event"]
+    if evs:
+        kinds: dict[str, dict] = {}
+        for p in evs:
+            k = kinds.setdefault(p.kind, {"n": 0, "chars": 0, "pre": 0, "fields": Counter()})
+            k["n"] += 1
+            k["chars"] += p.chars
+            k["pre"] += p.preamble
+            k["fields"].update(p.fields)
+        body.append("<h2>Фоновые события</h2><p class='mut small'>Преамбула — инструкция перед JSON события, она повторяется "
+                    "в каждом событии. Поля — что внутри JSON.</p><table><tr><th>Вид</th><th class=num>событий</th>"
+                    "<th class=num>символов</th><th class=num>≈ токенов</th><th class=num>преамбула</th><th>самые тяжёлые поля</th></tr>")
+        for kind, k in sorted(kinds.items(), key=lambda x: -x[1]["chars"]):
+            top = ", ".join(f"<span class=mono>{esc(f)}</span> {fmt_int(v)}" for f, v in k["fields"].most_common(3))
+            body.append(f"<tr><td class=mono>{esc(kind)}</td><td class=num>{k['n']}</td><td class=num>{fmt_int(k['chars'])}</td>"
+                        f"<td class=num>{fmt_tok(est(k['chars']))}</td><td class=num>{fmt_int(k['pre'])}</td><td class=small>{top}</td></tr>")
+        body.append("</table>")
+
+    # heaviest blocks
+    heavy = sorted(c.pieces, key=lambda p: -p.chars)[:15]
+    body.append("<h2>Самые тяжёлые блоки</h2><p class='mut small'>Нажмите на строку, чтобы раскрыть блок.</p>"
+                "<table><tr><th>Категория</th><th>Тулза / вид</th><th class=num>ход</th><th>возраст</th>"
+                "<th class=num>символов</th><th class=num>≈ токенов</th></tr>")
+    for p in heavy:
+        lead = (p.block.get("text") or result_text(p.block) if p.cat != "tool_use" else jdump(p.block.get("input")))[:100]
+        body.append(f"<tr><td class=small><details class=heavy><summary>{esc(composition.LABELS[p.cat])}: "
+                    f"<span class=mut>{esc(lead.replace(chr(10), ' '))}</span></summary>{_render_block(p.block, full=True)}</details></td>"
+                    f"<td class='small mono'>{esc(p.tool or p.kind)}</td>"
+                    f"<td class=num><a href='/turn/{sid}/{c.msg_turn(p.msg)}'>{c.msg_turn(p.msg)}</a></td><td class=small>{esc(c.age(p))}</td>"
+                    f"<td class=num>{fmt_int(p.chars)}</td><td class=num>{fmt_tok(est(p.chars))}</td></tr>")
+    body.append("</table>")
+
+    # growth over the session
+    if c.growth:
+        rows = []
+        for g in c.growth:
+            segs = [(lab, est(g["cats"].get(k, 0)), col) for k, lab, col in composition.CATEGORIES]
+            known_g = sum(v for _, v, _ in segs)
+            segs.append(("остальное: системный промпт, тулзы, контекст хода, thinking", max(0, (g["real"] or 0) - known_g), "var(--gap)"))
+            rows.append((g, segs, max(g["real"] or 0, known_g)))
+        top = max(r[2] for r in rows) or 1
+        body.append(f"<h2>Как менялся состав по ходам (последние {len(rows)})</h2>"
+                    "<p class='mut small'>Последний шаг каждого хода. Длина полосы — вход по факту, цвета — те же категории.</p><div class=wf>")
+        for g, segs, total in rows:
+            cur = " style='font-weight:600'" if g["turn"] == c.turn else ""
+            body.append(f"<div class=row><div class=lab{cur}><a href='/context/{sid}?turn={g['turn']}'>ход {g['turn']}</a></div>"
+                        f"<div>{_bar(segs, total / top * 100, 10)}</div><div class=d>{fmt_tok(total)}</div></div>")
+        body.append("</div>")
+    return page(f"Состав контекста {sid}/{c.turn}", "".join(body), "/secretary")
 
 
 def _msg_summary(m: Msg) -> str:

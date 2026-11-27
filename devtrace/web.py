@@ -35,6 +35,7 @@ ROUTES = [
     (re.compile(r"^/secretary$"), lambda c, m: pages.secretary(c)),
     (re.compile(r"^/turn/(\d+)/(\d+)$"), lambda c, m: pages.turn_page(c, int(m[1]), int(m[2]))),
     (re.compile(r"^/turn/(\d+)/(\d+)/prompt/(\d+)$"), lambda c, m: pages.prompt_page(c, int(m[1]), int(m[2]), int(m[3]))),
+    (re.compile(r"^/context/(\d+)$"), lambda c, m: pages.context_page(c, int(m[1]))),
     (re.compile(r"^/hive$"), lambda c, m: pages.hive(c)),
     (re.compile(r"^/card/(h_[0-9a-zA-Z_-]+)$"), lambda c, m: pages.card_page(c, m[1])),
     (re.compile(r"^/run/(\d+)$"), lambda c, m: pages.run_page(c, int(m[1]))),
