@@ -51,8 +51,14 @@ LINK_RX = re.compile(rb"""(\s(?:href|action|src)=)(["'])/(?!/)""")
 MAX_FORM = 2048
 
 
+CONTROL_RX = re.compile(r"[\x00-\x1f\x7f]")
+
+
 def _safe_next(value: str) -> str:
-    if not value.startswith("/") or value.startswith("//") or "\\" in value or len(value) > 1000:
+    """A local path to redirect to after login; it goes into a Location header, so no control
+    characters (a CR/LF from the form would split the response)."""
+    if (not value.startswith("/") or value.startswith("//") or "\\" in value or len(value) > 1000
+            or CONTROL_RX.search(value)):
         return "/"
     return value
 

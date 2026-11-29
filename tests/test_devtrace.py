@@ -405,6 +405,15 @@ class PublicTest(Base):
         st, _, h = self.login(code, next_path="/card/h_1234abcd")
         self.assertEqual(dict(h)["Location"], "/devtrace/card/h_1234abcd")
 
+    def test_redirect_target_with_control_characters_is_refused(self):
+        for bad in ("/x\r\nSet-Cookie: injected=1", "/x\nX-Injected: 1", "/x\x00y", "/x\ty"):
+            code = self.auth.issue()
+            st, _, h = self.login(code, next_path=bad)
+            self.assertEqual(st, 303)
+            self.assertEqual(dict(h)["Location"], "/devtrace/", bad)
+            self.assertNotIn("injected", self.set_cookies(h))
+            self.assertNotIn("x-injected", {k.lower() for k, _ in h})
+
     def test_code_is_single_use_and_expires(self):
         code = self.auth.issue()
         self.assertEqual(self.login(code)[0], 303)
