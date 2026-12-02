@@ -1,0 +1,1 @@
+negative test of the identity guard; this pull request is closed unmerged
