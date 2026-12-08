@@ -1,6 +1,6 @@
 # paseka-devtrace
 
-A developer console for the Paseka host: it reads what the secretary (ulei engine), qb and the
+A developer console for the Paseka host: it reads what the secretary (paseka engine), qb and the
 hive already write, and shows it as per-turn timelines, rebuilt prompts and red flags. It exists to
 catch bugs and waste by eye: overloaded context, slow or repeated tools, big tool results, cache
 rewrites, retries, cards that go in circles. It is not part of the product, changes nothing in it
@@ -12,12 +12,12 @@ Python 3.12, standard library only.
 
 | Source | What it gives | Cursor |
 |---|---|---|
-| ulei engine journal (C8, `journal.sqlite3`) | system prompt, every message, steps with request id and usage; one time per turn | highest message `n` |
+| paseka engine journal (C8, `journal.sqlite3`) | system prompt, every message, steps with request id and usage; one time per turn | highest message `n` |
 | qb usage ledger (`usage.jsonl` + rotated files) | every model call: end time, duration, tokens with cache, tools called, route, login, outcome | inode + offset |
 | `hive.db` | cards, events, runs, gates, links | `events.id`, `runs.id`; open runs are re-read until they end |
 | `head.log` of a hive run (Claude Code stream-json) | a head's model calls and tool calls with timestamps | read when the run is opened |
-| journald of the `ulei-*` units | warnings such as garden timeouts | journal cursor |
-| engine debug trace (`engine.trace_file`, ulei ADR-0092) | the exact turn context, the garden call, each request and tool call in ms, the tool definitions a request sent | inode + offset, rotation to `<file>.1` |
+| journald of the `paseka-*` units | warnings such as garden timeouts | journal cursor |
+| engine debug trace (`engine.trace_file`, paseka ADR-0092) | the exact turn context, the garden call, each request and tool call in ms, the tool definitions a request sent | inode + offset, rotation to `<file>.1` |
 
 The engine and qb are joined by request id (`s<session>-t<turn>-<step>-<tag>`), the hive and its
 heads by card and run id. Product databases are opened read-only (`mode=ro`) and read in short
@@ -45,7 +45,7 @@ stay in the sources and are read when a page is opened.
 
 Without the engine's debug trace, the journal holds neither the tool definitions nor the turn
 context the engine appends to the owner's message when it sends it (reminders, garden pointers),
-nor readable thinking. With `engine.trace_file` set in ulei, the pages show the exact turn
+nor readable thinking. With `engine.trace_file` set in paseka, the pages show the exact turn
 context and the tool definitions, and only thinking stays in the estimate. The prompt
 page estimates block sizes in tokens from characters, with a characters-per-token ratio fitted on
 the step-to-step growth of the real input in the same session, and shows the rest as "остаток".
